@@ -1,11 +1,12 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono, Playfair_Display } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Geist_Mono, Heebo, Playfair_Display } from "next/font/google";
 import "./globals.css";
 import ColorSchemeMeta from "./components/ColorSchemeMeta";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const heebo = Heebo({
+  variable: "--font-heebo",
+  subsets: ["hebrew", "latin"],
+  display: "swap",
 });
 
 const geistMono = Geist_Mono({
@@ -19,41 +20,39 @@ const playfairDisplay = Playfair_Display({
   weight: ["400", "500", "600", "700"],
 });
 
-// --- Metadata מותאם אישית לאדר אברג'ל מנצור ---
+const SITE_URL = "https://nails-app-omega.vercel.app";
+const DESCRIPTION = "קביעת תורים אונליין לאדר אברג'ל מנצור · ציפורניים, פדיקור וגבות · אור עקיבא";
+
 export const metadata: Metadata = {
-  // הכותרת שתופיע בלשונית
+  metadataBase: new URL(SITE_URL),
   title: "Adar Cosmetics | בוטיק יופי וטיפוח",
-  // תיאור שתוקן לבקשתך
-  description: "קביעת תורים אונליין לאדר אברג'ל מנצור",
+  description: DESCRIPTION,
+  applicationName: "Adar Cosmetics",
+  appleWebApp: {
+    capable: true,
+    title: "Adar",
+    statusBarStyle: "default",
+  },
+  formatDetection: { telephone: false },
   other: {
     "color-scheme": "light only",
   },
-  
-  // הגדרות Open Graph - איך זה נראה בוואטסאפ
   openGraph: {
     title: "Adar Cosmetics",
-    description: "קביעת תורים אונליין לאדר אברג'ל מנצור",
-    url: "https://nails-app-omega.vercel.app",
+    description: DESCRIPTION,
+    url: SITE_URL,
     siteName: "Adar Cosmetics",
     locale: "he_IL",
     type: "website",
-    
-    // הגדרת התמונה המפורשת - ה"קסם" שפותר את הבעיה
-    // הנתיב /opengraph-image.png מפנה לקובץ בתוך תיקיית app
-    images: [
-      {
-        url: '/opengraph-image.jpg', 
-        width: 1200, // גודל מומלץ (Next.js מזהה לבד אבל כדאי להגדיר)
-        height: 630, // גודל מומלץ
-        alt: 'Adar Cosmetics',
-      },
-    ],
+    images: [{ url: "/opengraph-image.jpg", width: 1200, height: 630, alt: "Adar Cosmetics" }],
   },
-  
-  // הגדרת Favicon (האייקון הקטן בלשונית - נטפל בו אחר כך)
-  icons: {
-    icon: "/favicon.ico",
-  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#FBF8F4",
+  viewportFit: "cover",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({
@@ -63,9 +62,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="he" dir="rtl" style={{ colorScheme: 'light only' }}>
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} ${playfairDisplay.variable} antialiased`}
-      >
+      <body className={`${heebo.variable} ${geistMono.variable} ${playfairDisplay.variable} antialiased`}>
         <ColorSchemeMeta />
         {children}
       </body>

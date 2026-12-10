@@ -1,48 +1,89 @@
 'use client';
 
-import { useMemo, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-export default function OTPInput({ value, onChange, error }: { value: string, onChange: (val: string) => void, error?: string }) {
-  const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  
-  const digits = useMemo(() => {
-    const arr = value.split('').slice(0, 4);
-    while (arr.length < 4) arr.push('');
-    return arr;
-  }, [value]);
+const LENGTH = 4;
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>, index: number) => {
-    const val = e.target.value.replace(/\D/g, '').slice(-1);
-    const newDigits = [...digits];
-    newDigits[index] = val;
-    onChange(newDigits.join(''));
-    if (val && index < 3) inputs.current[index + 1]?.focus();
-  };
+/**
+ * Four-digit code field. A single real input sits over the boxes so iOS/Android can offer
+ * the SMS code above the keyboard (autocomplete="one-time-code") and pasting works.
+ */
+export default function OTPInput({
+  value,
+  onChange,
+  onComplete,
+  error,
+  autoFocus = true,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (val: string) => void;
+  onComplete?: (code: string) => void;
+  error?: string;
+  autoFocus?: boolean;
+  disabled?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [focused, setFocused] = useState(false);
 
-  const handleKeyDown = (e: React.KeyboardEvent, index: number) => {
-    if (e.key === 'Backspace' && !digits[index] && index > 0) {
-      inputs.current[index - 1]?.focus();
-    }
+  useEffect(() => {
+    if (!autoFocus) return;
+    const t = setTimeout(() => inputRef.current?.focus(), 250);
+    return () => clearTimeout(t);
+  }, [autoFocus]);
+
+  const handle = (raw: string) => {
+    const next = raw.replace(/\D/g, '').slice(0, LENGTH);
+    onChange(next);
+    if (next.length === LENGTH && next !== value) onComplete?.(next);
   };
 
   return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="flex gap-3" dir="ltr">
-        {[0, 1, 2, 3].map((i) => (
-          <input
-            key={i}
-            ref={(el) => { inputs.current[i] = el; }}
-            type="tel"
-            inputMode="numeric"
-            maxLength={1}
-            value={digits[i]}
-            onChange={(e) => handleChange(e, i)}
-            onKeyDown={(e) => handleKeyDown(e, i)}
-            className={`w-12 h-14 md:w-14 md:h-16 bg-white border ${error ? 'border-red-300' : 'border-slate-100'} rounded-2xl text-center text-2xl font-light shadow-sm focus:ring-1 focus:ring-[#c9a961] outline-none transition-all`}
-          />
-        ))}
+    <div className="flex flex-col items-center gap-3">
+      <div className="relative" dir="ltr" onClick={() => inputRef.current?.focus()}>
+        <div className="flex gap-3" aria-hidden="true">
+          {Array.from({ length: LENGTH }).map((_, i) => {
+            const char = value[i] ?? '';
+            const active = focused && (i === value.length || (i === LENGTH - 1 && value.length === LENGTH));
+            return (
+              <div
+                key={i}
+                className={`flex h-16 w-14 items-center justify-center rounded-2xl border bg-white text-[28px] font-semibold tabular-nums text-stone-900 transition-all duration-150 ${
+                  error
+                    ? 'border-red-300 ring-4 ring-red-500/10'
+                    : active
+                      ? 'border-champagne ring-4 ring-champagne/20'
+                      : char
+                        ? 'border-stone-900/20'
+                        : 'border-stone-900/10'
+                }`}
+              >
+                {char}
+                {active && !char && <span className="h-7 w-[2px] animate-pulse rounded-full bg-champagne" />}
+              </div>
+            );
+          })}
+        </div>
+        <input
+          ref={inputRef}
+          value={value}
+          onChange={(e) => handle(e.target.value)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          autoComplete="one-time-code"
+          maxLength={LENGTH}
+          disabled={disabled}
+          aria-label="קוד אימות בן 4 ספרות"
+          aria-invalid={!!error}
+          className="absolute inset-0 h-full w-full cursor-text bg-transparent text-transparent caret-transparent opacity-0 outline-none"
+        />
       </div>
-      {error && <p className="text-red-500 text-[10px] font-bold uppercase tracking-widest animate-pulse">{error}</p>}
+      <p role="alert" className={`min-h-5 text-[14px] font-medium text-red-600 transition-opacity ${error ? 'opacity-100' : 'opacity-0'}`}>
+        {error || '\u00a0'}
+      </p>
     </div>
   );
 }

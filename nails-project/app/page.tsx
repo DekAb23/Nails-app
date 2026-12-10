@@ -1,826 +1,885 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import { SiWaze } from 'react-icons/si';
-import { Instagram, Phone, Calendar, Check, X, Lock, RotateCcw, History } from 'lucide-react';
-import { DayPicker } from 'react-day-picker';
-import 'react-day-picker/dist/style.css';
-import { format } from 'date-fns';
+import { FaWhatsapp } from 'react-icons/fa';
+import {
+  CalendarDays, CalendarPlus, Check, ChevronLeft, ChevronRight, Clock, Instagram, MapPin, MessageSquareText, Navigation, Phone,
+  Star, Sun, Sunrise, Sunset, Wallet,
+} from 'lucide-react';
 import { supabase, Booking, BlockedDate, BlockedTimeSlot, DailySchedule, Service } from '@/lib/supabase';
-import { isPhoneVerified, createVerifiedSession, clearAllSessions, getAllVerifiedPhones } from '@/lib/session';
+import { clearAllSessions, createVerifiedSession, isPhoneVerified } from '@/lib/session';
 import { fetchWeeklyHours, FALLBACK_WEEKLY_HOURS, WeeklyHours } from '@/lib/businessHours';
+import {
+  formatPhone, loadProfile, normalizeIsraeliMobile, otpErrorMessage, otpSendFailedMessage, requestOtp, saveProfile, verifyOtp,
+} from '@/lib/customerApi';
 import OTPInput from '@/components/OTPInput';
 import ReviewsSection from '@/components/ReviewsSection';
+import MonthCalendar from '@/components/customer/MonthCalendar';
+import MyAppointmentsSheet from '@/components/customer/MyAppointmentsSheet';
+import { AccessibilitySheet, PrivacySheet } from '@/components/customer/InfoSheets';
+import {
+  BTN_PRIMARY, BTN_SECONDARY, BUSINESS, CARD, FIELD, FIELD_LABEL, Spinner, StepIndicator, UIProvider,
+  addToCalendar, formatDuration, formatLongDate, formatPrice, toDateKey, useUI,
+} from '@/components/customer/ui';
 
 type Step = 'services' | 'calendar' | 'contact' | 'verification' | 'success';
 
-type TemporaryBookingData = {
-  customer_name: string;
-  customer_phone: string;
-  service_id: string;
-  service_title: string;
-  service_name?: string;
-  service_duration: number;
-  service_price: string | number;
-  date: string;
-  start_time: string;
-  end_time: string;
-  cancellation_token: string;
-  status: string;
-  is_verified: boolean;
-  verification_code: string;
+const STEP_NUMBER: Record<Step, number> = { services: 1, calendar: 2, contact: 3, verification: 4, success: 5 };
+const HEADER_HEIGHT = 56;
+
+type PendingBooking = { customer_name: string; customer_phone: string; service_id: string; date: string; start_time: string };
+type BookedSummary = { title: string; date: string; start: string; end: string; duration: string; price: string };
+type Slot = { start: string; end: string; key: string };
+
+const toMinutes = (time: string) => {
+  const [h, m] = time.split(':').map(Number);
+  return h * 60 + m;
 };
+const fromMinutes = (minutes: number) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 
-const STICKY_CTA_STYLE = { bottom: 'max(1rem, env(safe-area-inset-bottom))' };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isValidPhoneNumber(phone: string): boolean {
-  let digits = phone.replace(/\D/g, '');
-  if (digits.startsWith('972')) digits = '0' + digits.slice(3);
-  return /^05\d{8}$/.test(digits);
-}
-
+const codedError = (code: string) => Object.assign(new Error(code), { code });
+const errorCode = (err: unknown) => (typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '');
 
 export default function Home() {
+  return (
+    <UIProvider>
+      <BookingApp />
+    </UIProvider>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Layout pieces
+ * ------------------------------------------------------------------ */
+
+function TopBar({ overHero, onMyAppointments }: { overHero: boolean; onMyAppointments: () => void }) {
+  return (
+    <header
+      className={`fixed inset-x-0 top-0 z-50 transition-all duration-300 ${
+        overHero ? 'bg-transparent' : 'border-b border-stone-900/[0.06] bg-ivory/85 backdrop-blur-xl'
+      }`}
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+    >
+      <div className="mx-auto flex max-w-2xl items-center justify-between px-4" style={{ height: HEADER_HEIGHT }}>
+        <span
+          className={`font-[family-name:var(--font-playfair)] text-[19px] italic tracking-wide text-stone-900 transition-opacity duration-300 ${overHero ? 'opacity-0' : 'opacity-100'}`}
+          aria-hidden={overHero}
+        >
+          Adar Cosmetics
+        </span>
+        <button
+          type="button"
+          onClick={onMyAppointments}
+          className="flex h-10 items-center gap-2 rounded-full border border-stone-900/[0.08] bg-white/90 px-4 text-[14px] font-semibold text-stone-800 shadow-sm backdrop-blur-md transition-transform active:scale-95"
+        >
+          <CalendarDays size={17} className="text-champagne-deep" aria-hidden="true" />
+          התורים שלי
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function QuickAction({ href, label, children, external }: { href: string; label: string; children: React.ReactNode; external?: boolean }) {
+  return (
+    <a
+      href={href}
+      aria-label={label}
+      title={label}
+      {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+      className="flex h-12 w-12 items-center justify-center rounded-full border border-stone-900/[0.06] bg-white text-stone-800 shadow-[0_8px_20px_-10px_rgba(28,25,23,0.45)] transition-transform active:scale-90"
+    >
+      {children}
+    </a>
+  );
+}
+
+function Hero({ rating, onRatingClick }: { rating: { count: number; average: number } | null; onRatingClick: () => void }) {
+  return (
+    <div className="relative">
+      <div className="relative h-[236px] overflow-hidden">
+        <Image src="/hero-bg.jpeg" alt="" fill priority sizes="100vw" className="object-cover" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/5 to-ivory" />
+        <div className="relative flex h-full items-center justify-center px-6" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 24px)' }}>
+          <div className="anim-fade-up w-full max-w-[19rem] rounded-[1.75rem] border border-white/60 bg-white/75 px-6 py-5 text-center shadow-[0_20px_50px_-20px_rgba(28,25,23,0.5)] backdrop-blur-xl">
+            <h1 className="whitespace-nowrap font-[family-name:var(--font-playfair)] text-[30px] italic leading-none text-stone-900">ADAR COSMETICS</h1>
+            <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-[0.35em] text-champagne-deep">Boutique Experience</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="relative -mt-7 flex justify-center gap-4">
+        <QuickAction href={BUSINESS.whatsapp} label="שליחת הודעה בוואטסאפ" external><FaWhatsapp size={22} aria-hidden="true" /></QuickAction>
+        <QuickAction href={`tel:${BUSINESS.phone}`} label="חיוג לאדר"><Phone size={20} aria-hidden="true" /></QuickAction>
+        <QuickAction href={BUSINESS.waze} label="ניווט ב-Waze" external><SiWaze size={21} aria-hidden="true" /></QuickAction>
+        <QuickAction href={BUSINESS.instagram} label="אינסטגרם" external><Instagram size={20} aria-hidden="true" /></QuickAction>
+      </div>
+
+      <div className="mt-3 flex items-center justify-center gap-2 text-[13px] text-stone-500">
+        <span className="flex items-center gap-1"><MapPin size={14} aria-hidden="true" /> אור עקיבא</span>
+        {rating && rating.count > 0 && (
+          <>
+            <span className="h-3 w-px bg-stone-300" aria-hidden="true" />
+            <button type="button" onClick={onRatingClick} className="flex h-8 items-center gap-1 font-semibold text-stone-700">
+              <Star size={14} className="text-champagne" fill="currentColor" aria-hidden="true" />
+              <span className="tabular-nums">{rating.average.toFixed(1)}</span>
+              <span className="font-normal text-stone-500">({rating.count} ביקורות)</span>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Fixed bottom bar for the main action of the current step. */
+function ActionBar({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className="anim-sheet-up fixed inset-x-0 bottom-0 z-40 border-t border-stone-900/[0.06] bg-ivory/90 backdrop-blur-xl"
+      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+    >
+      <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 pt-3">{children}</div>
+    </div>
+  );
+}
+
+function SummaryRow({ icon: Icon, label, value }: { icon: typeof Clock; label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 py-3">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sand text-champagne-deep">
+        <Icon size={17} aria-hidden="true" />
+      </span>
+      <span className="text-[14px] text-stone-500">{label}</span>
+      <span className="mr-auto text-left text-[15px] font-semibold text-stone-900">{value}</span>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Booking app
+ * ------------------------------------------------------------------ */
+
+function BookingApp() {
+  const { toast } = useUI();
+
   const [step, setStep] = useState<Step>('services');
   const [selectedService, setSelectedService] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
-  const [customerName, setCustomerName] = useState<string>('');
-  const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [bookings, setBookings] = useState<Booking[]>([]);
-  // Bumped after a slot collision so the day's availability is re-fetched.
-  const [slotsRefreshKey, setSlotsRefreshKey] = useState(0);
-  const [, setLoadingBookings] = useState(false);
-  const [savingBooking, setSavingBooking] = useState(false);
-  const [, setBookingError] = useState('');
-  
-  const [verificationCode, setVerificationCode] = useState<string>('');
-  const [temporaryBookingData, setTemporaryBookingData] = useState<TemporaryBookingData | null>(null);
-  const [verifying, setVerifying] = useState(false);
-  const [verificationError, setVerificationError] = useState<string>('');
-  const [resendingOtp, setResendingOtp] = useState(false);
-  const [otpResendFeedback, setOtpResendFeedback] = useState('');
-  const [otpResendCooldown, setOtpResendCooldown] = useState(0);
-  
-  const [showMyAppointments, setShowMyAppointments] = useState(false);
-  const [appointmentsPhone, setAppointmentsPhone] = useState<string>('');
-  const [myAppointments, setMyAppointments] = useState<Booking[]>([]);
-  const [showHistory, setShowHistory] = useState(false); 
-  const [appointmentsVerified, setAppointmentsVerified] = useState(false);
-  const [appointmentsVerificationCode, setAppointmentsVerificationCode] = useState<string>('');
-  const [appointmentsVerificationError, setAppointmentsVerificationError] = useState<string>('');
-  const [appointmentsNeedsVerification, setAppointmentsNeedsVerification] = useState(false);
-  const [appointmentsLoading, setAppointmentsLoading] = useState(false);
-  const [appointmentsError, setAppointmentsError] = useState<string>(''); 
-  const [, setShowAccessibilityModal] = useState(false);
-  const [, setShowPrivacyModal] = useState(false);
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; phone?: string }>({});
 
-  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
-  const [blockedTimeSlots, setBlockedTimeSlots] = useState<BlockedTimeSlot[]>([]);
-  const [dailySchedule, setDailySchedule] = useState<DailySchedule | null>(null);
-  const [weeklyHours, setWeeklyHours] = useState<WeeklyHours>(FALLBACK_WEEKLY_HOURS);
   const [services, setServices] = useState<Service[]>([]);
-  
+  const [servicesLoaded, setServicesLoaded] = useState(false);
+  const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
+  const [weeklyHours, setWeeklyHours] = useState<WeeklyHours>(FALLBACK_WEEKLY_HOURS);
   const [dbMaxCalendarDate, setDbMaxCalendarDate] = useState<string | null>(null);
 
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [blockedTimeSlots, setBlockedTimeSlots] = useState<BlockedTimeSlot[]>([]);
+  const [dailySchedule, setDailySchedule] = useState<DailySchedule | null>(null);
+  const [loadingDay, setLoadingDay] = useState(false);
+  // Bumped after a slot collision so the day's availability is re-fetched.
+  const [slotsRefreshKey, setSlotsRefreshKey] = useState(0);
+
+  const [savingBooking, setSavingBooking] = useState(false);
+  const [pendingBooking, setPendingBooking] = useState<PendingBooking | null>(null);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [verificationError, setVerificationError] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [bookedSummary, setBookedSummary] = useState<BookedSummary | null>(null);
+
+  const [rating, setRating] = useState<{ count: number; average: number } | null>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [showMyAppointments, setShowMyAppointments] = useState(false);
+  const [showAccessibility, setShowAccessibility] = useState(false);
+  const [showPrivacy, setShowPrivacy] = useState(false);
+
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const slotsRef = useRef<HTMLDivElement>(null);
+  const firstRender = useRef(true);
+
+  /* ---------- Data ---------- */
+
   useEffect(() => {
-    const fetchServices = async () => {
-      const { data, error } = await supabase
-        .from('services')
-        .select('*')
-        .order('created_at', { ascending: true });
+    (async () => {
+      const { data, error } = await supabase.from('services').select('*').order('created_at', { ascending: true });
       if (!error && data) setServices(data);
-    };
-    fetchServices();
+      setServicesLoaded(true);
+    })();
+    (async () => {
+      const { data: bd } = await supabase.from('blocked_dates').select('*');
+      setBlockedDates(bd || []);
+      setWeeklyHours(await fetchWeeklyHours());
+      const { data: ds } = await supabase.from('daily_schedules').select('*').eq('date', '2035-12-31').maybeSingle();
+      if (ds?.start_time) setDbMaxCalendarDate(ds.start_time);
+    })();
   }, []);
 
   useEffect(() => {
-    if (otpResendCooldown <= 0) return;
-    const timer = setTimeout(() => setOtpResendCooldown((c) => c - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [otpResendCooldown]);
+    const profile = loadProfile();
+    if (!profile) return;
+    // Prefill from this device; runs once after mount because localStorage is client-only.
+    setCustomerName(profile.name);
+    setCustomerPhone(formatPhone(profile.phone));
+  }, []);
 
   useEffect(() => {
-    if (!otpResendFeedback) return;
-    const timer = setTimeout(() => setOtpResendFeedback(''), 4000);
-    return () => clearTimeout(timer);
-  }, [otpResendFeedback]);
-
-  const selectedServiceData = useMemo(() => {
-    const found = services.find(s => s.id === selectedService);
-    if (!found) return null;
-    return {
-      id: found.id,
-      title: found.title,
-      price: found.price,
-      duration: found.duration,
-      durationMinutes: found.duration_minutes
-    };
-  }, [services, selectedService]);
-
-  const isFormValid = customerName.trim().length > 0 && isValidPhoneNumber(customerPhone);
-
-  const isBookingPast = (bookingDate: string, startTime: string) => {
-    const now = new Date();
-    const bookingDateTime = new Date(`${bookingDate}T${startTime}`);
-    return now >= bookingDateTime;
-  };
-
-  const splitAppointments = useMemo(() => {
-    const future: Booking[] = [];
-    const past: Booking[] = [];
-    
-    myAppointments.forEach(app => {
-      if (isBookingPast(app.date, app.start_time)) {
-        past.push(app);
-      } else {
-        future.push(app);
-      }
-    });
-
-    return {
-      future: future.sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time)),
-      past: past.sort((a, b) => b.date.localeCompare(a.date) || b.start_time.localeCompare(a.start_time))
-    };
-  }, [myAppointments]);
-
-  useEffect(() => { fetchData(); }, []);
-  const fetchData = async () => {
-    const { data: bd } = await supabase.from('blocked_dates').select('*');
-    setBlockedDates(bd || []);
-
-    setWeeklyHours(await fetchWeeklyHours());
-
-    const { data: ds } = await supabase.from('daily_schedules').select('*').eq('date', '2035-12-31').maybeSingle();
-    if (ds && ds.start_time) {
-      setDbMaxCalendarDate(ds.start_time);
-    }
-  };
-
-  useEffect(() => {
-    if (selectedDate) {
-      const dateStr = format(selectedDate, 'yyyy-MM-dd');
-      const fetchDayData = async () => {
-        setLoadingBookings(true);
+    if (!selectedDate) return;
+    const dateStr = toDateKey(selectedDate);
+    let cancelled = false;
+    (async () => {
+      setLoadingDay(true);
+      try {
         const busyRes = await fetch(`/api/availability?date=${dateStr}`, { cache: 'no-store' });
-        const b = busyRes.ok ? ((await busyRes.json()).busy as Booking[]) : [];
+        const busy = busyRes.ok ? ((await busyRes.json()).busy as Booking[]) : [];
         const { data: bt } = await supabase.from('blocked_time_slots').select('*').eq('date', dateStr);
         const { data: ds = null } = await supabase.from('daily_schedules').select('*').eq('date', dateStr).maybeSingle();
-        setBookings(b || []); setBlockedTimeSlots(bt || []); setDailySchedule(ds);
-        setLoadingBookings(false);
-      };
-      fetchDayData();
-    }
+        if (cancelled) return;
+        setBookings(busy || []);
+        setBlockedTimeSlots(bt || []);
+        setDailySchedule(ds);
+      } finally {
+        if (!cancelled) setLoadingDay(false);
+      }
+    })();
+    return () => { cancelled = true; };
   }, [selectedDate, slotsRefreshKey]);
 
-  const parseDateString = (dateStr: string): Date => {
-    const [year, month, day] = dateStr.split('-').map(Number);
-    const date = new Date(year, month - 1, day);
-    date.setHours(0, 0, 0, 0);
-    return date;
-  };
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setTimeout(() => setResendCooldown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendCooldown]);
 
-  const disabledDates = useMemo(() => {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    
-    let maxDate = new Date();
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 150);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Each step starts at the top, with focus on its heading for screen readers.
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, [step]);
+
+  /* ---------- Derived ---------- */
+
+  const service = useMemo(() => services.find(s => s.id === selectedService) ?? null, [services, selectedService]);
+  const serviceDuration = service ? formatDuration(service.duration_minutes, service.duration) : '';
+  const servicePrice = service ? formatPrice(service.price) : '';
+
+  const maxDate = useMemo(() => {
     if (dbMaxCalendarDate) {
       const [y, m, d] = dbMaxCalendarDate.split('-').map(Number);
-      maxDate = new Date(y, m - 1, d);
-      maxDate.setHours(23, 59, 59, 999);
-    } else {
-      maxDate.setMonth(maxDate.getMonth() + 2);
+      return new Date(y, m - 1, d);
     }
+    const d = new Date();
+    d.setMonth(d.getMonth() + 2);
+    return d;
+  }, [dbMaxCalendarDate]);
 
-    const blockedDateObjects = blockedDates.map(bd => parseDateString(bd.date));
-    const closedWeekdays = Object.entries(weeklyHours).filter(([, h]) => !h.active).map(([day]) => Number(day));
-    return [{ before: today }, { after: maxDate }, { dayOfWeek: closedWeekdays }, ...blockedDateObjects];
-  }, [blockedDates, dbMaxCalendarDate, weeklyHours]);
+  const blockedSet = useMemo(() => new Set(blockedDates.map(b => b.date)), [blockedDates]);
 
-  const availableSlots = useMemo(() => {
-    if (!selectedServiceData || !selectedDate) return [];
-    const timeToMinutes = (time: string) => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
-    const formatTime = (minutes: number) => { const h = Math.floor(minutes / 60); const m = minutes % 60; return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`; };
-    const weekday = weeklyHours[selectedDate.getDay()];
-    let workingStartMinutes = weekday.active ? timeToMinutes(weekday.start) : 0;
-    let workingEndMinutes = weekday.active ? timeToMinutes(weekday.end) : 0;
-    if (dailySchedule) { workingStartMinutes = timeToMinutes(dailySchedule.start_time); workingEndMinutes = timeToMinutes(dailySchedule.end_time); }
-    const dateBlockedSlots = blockedTimeSlots.map(bt => ({ start: timeToMinutes(bt.start_time), end: timeToMinutes(bt.end_time) }));
-    const duration = selectedServiceData.durationMinutes;
-    const slots = [];
-    let currentPos = workingStartMinutes;
-    while (currentPos + duration <= workingEndMinutes) {
-      const slotEnd = currentPos + duration;
-      const isTaken = bookings.some(b => currentPos < timeToMinutes(b.end_time) && slotEnd > timeToMinutes(b.start_time));
-      const isBlocked = dateBlockedSlots.some(b => currentPos < b.end && slotEnd > b.start);
-      if (!isTaken && !isBlocked) slots.push({ start: formatTime(currentPos), end: formatTime(slotEnd), key: formatTime(currentPos) });
-      currentPos += 30;
-    }
+  const isDayDisabled = useCallback((date: Date) => {
     const today = new Date();
-    if (format(selectedDate, 'yyyy-MM-dd') === format(today, 'yyyy-MM-dd')) {
-      const nowMins = today.getHours() * 60 + today.getMinutes();
-      return slots.filter(s => timeToMinutes(s.start) > nowMins);
+    today.setHours(0, 0, 0, 0);
+    if (date < today) return true;
+    const last = new Date(maxDate);
+    last.setHours(23, 59, 59, 999);
+    if (date > last) return true;
+    if (!weeklyHours[date.getDay()]?.active) return true;
+    return blockedSet.has(toDateKey(date));
+  }, [maxDate, weeklyHours, blockedSet]);
+
+  const availableSlots = useMemo<Slot[]>(() => {
+    if (!service || !selectedDate) return [];
+    const weekday = weeklyHours[selectedDate.getDay()];
+    let startMin = weekday?.active ? toMinutes(weekday.start) : 0;
+    let endMin = weekday?.active ? toMinutes(weekday.end) : 0;
+    if (dailySchedule) {
+      startMin = toMinutes(dailySchedule.start_time);
+      endMin = toMinutes(dailySchedule.end_time);
+    }
+    const blocked = blockedTimeSlots.map(bt => ({ start: toMinutes(bt.start_time), end: toMinutes(bt.end_time) }));
+    const duration = service.duration_minutes;
+    const slots: Slot[] = [];
+    for (let pos = startMin; pos + duration <= endMin; pos += 30) {
+      const end = pos + duration;
+      const taken = bookings.some(b => pos < toMinutes(b.end_time) && end > toMinutes(b.start_time));
+      const isBlocked = blocked.some(b => pos < b.end && end > b.start);
+      if (!taken && !isBlocked) slots.push({ start: fromMinutes(pos), end: fromMinutes(end), key: fromMinutes(pos) });
+    }
+    const now = new Date();
+    if (toDateKey(selectedDate) === toDateKey(now)) {
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      return slots.filter(s => toMinutes(s.start) > nowMin);
     }
     return slots;
-  }, [selectedServiceData, selectedDate, bookings, blockedTimeSlots, dailySchedule, weeklyHours]);
+  }, [service, selectedDate, bookings, blockedTimeSlots, dailySchedule, weeklyHours]);
 
-  const slotCollision = () => Object.assign(new Error('SLOT_COLLISION'), { code: 'SLOT_COLLISION' });
-  const notVerified = () => Object.assign(new Error('NOT_VERIFIED'), { code: 'NOT_VERIFIED' });
+  const slotGroups = useMemo(() => {
+    const groups = [
+      { id: 'morning', label: 'בוקר', icon: Sunrise, slots: [] as Slot[] },
+      { id: 'noon', label: 'צהריים', icon: Sun, slots: [] as Slot[] },
+      { id: 'evening', label: 'אחר הצהריים וערב', icon: Sunset, slots: [] as Slot[] },
+    ];
+    for (const s of availableSlots) {
+      const m = toMinutes(s.start);
+      groups[m < 12 * 60 ? 0 : m < 16 * 60 ? 1 : 2].slots.push(s);
+    }
+    return groups.filter(g => g.slots.length);
+  }, [availableSlots]);
 
-  // Live check (via the server) that a slot is still free, without exposing other customers' details.
+  const selectedSlot = availableSlots.find(s => s.key === selectedTime) ?? null;
+
+  /* ---------- Actions ---------- */
+
+  const selectDate = (date: Date) => {
+    setSelectedDate(date);
+    setSelectedTime(null);
+    setTimeout(() => slotsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+  };
+
+  const backToCalendarAfterCollision = (message: string) => {
+    setSlotsRefreshKey(k => k + 1);
+    setSelectedTime(null);
+    setPendingBooking(null);
+    setStep('calendar');
+    toast(message, 'error');
+  };
+
   const isSlotStillFree = async (date: string, start: string, end: string) => {
     const res = await fetch(`/api/availability?date=${date}`, { cache: 'no-store' });
     if (!res.ok) return true;
     const { busy = [] } = await res.json().catch(() => ({}));
-    const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
     return !(busy as { start_time: string; end_time: string }[]).some(
-      (b) => toMin(start) < toMin(b.end_time) && toMin(end) > toMin(b.start_time)
+      b => toMinutes(start) < toMinutes(b.end_time) && toMinutes(end) > toMinutes(b.start_time)
     );
   };
 
   // The server creates the booking for the phone verified in the session cookie and notifies the manager.
-  const createBookingOnServer = async (data: { customer_name: string; service_id: string; date: string; start_time: string }) => {
+  const createBookingOnServer = async (data: Omit<PendingBooking, 'customer_phone'>) => {
     const res = await fetch('/api/bookings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    if (res.status === 401) throw notVerified();
-    if (res.status === 409 || res.status === 400) throw slotCollision();
-    if (!res.ok) throw new Error('BOOKING_FAILED');
+    if (res.status === 401) throw codedError('NOT_VERIFIED');
+    if (res.status === 409 || res.status === 400) throw codedError('SLOT_COLLISION');
+    if (!res.ok) throw codedError('BOOKING_FAILED');
     return (await res.json()).booking;
   };
 
-  const requestOtp = async (phone: string, purpose: 'booking' | 'appointments') => {
-    const res = await fetch('/api/otp/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone, purpose }),
-    });
-    const json = await res.json().catch(() => ({}));
-    return { ok: res.ok && json.success === true, noBookings: json.reason === 'NO_BOOKINGS', status: res.status };
-  };
-
-  const verifyOtp = async (phone: string, code: string) => {
-    const res = await fetch('/api/otp/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone, code }),
-    });
-    const json = await res.json().catch(() => ({}));
-    return { verified: json.verified === true, error: String(json.error || '') };
-  };
-
-  const otpErrorMessage = (error: string) =>
-    error === 'EXPIRED' ? 'הקוד פג תוקף. בקשי קוד חדש'
-      : error === 'TOO_MANY_ATTEMPTS' ? 'יותר מדי ניסיונות. בקשי קוד חדש'
-        : 'קוד אימות שגוי';
-
-  const otpSendFailedMessage = (status: number) =>
-    status === 429
-      ? 'נשלחו יותר מדי קודים. נסי שוב בעוד כמה דקות.'
-      : 'שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.';
-
-  const handleWhatsAppBooking = async (e?: React.MouseEvent | React.FormEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
+  const finishBooking = (name: string, phone: string) => {
+    saveProfile(name, phone);
+    if (service && selectedDate && selectedSlot) {
+      setBookedSummary({
+        title: service.title,
+        date: toDateKey(selectedDate),
+        start: selectedSlot.start,
+        end: selectedSlot.end,
+        duration: serviceDuration,
+        price: servicePrice,
+      });
     }
+    setPendingBooking(null);
+    setStep('success');
+  };
+
+  const validateContact = () => {
+    const errors: { name?: string; phone?: string } = {};
+    if (customerName.trim().length < 2) errors.name = 'נא להזין שם מלא';
+    if (!normalizeIsraeliMobile(customerPhone)) errors.phone = 'נא להזין מספר נייד תקין (10 ספרות, מתחיל ב-05)';
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const submitContact = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (savingBooking) return;
-    setBookingError('');
-    setVerificationError('');
-
-    if (!selectedServiceData || !selectedDate || !selectedTime) {
-      setBookingError('נא לבחור שירות, תאריך ושעה');
-      alert('נא לבחור שירות, תאריך ושעה');
+    if (!service || !selectedDate || !selectedSlot) {
+      backToCalendarAfterCollision('נא לבחור מועד מחדש');
       return;
     }
+    if (!validateContact()) return;
 
-    const nameTrimmed = customerName.trim();
-    if (!nameTrimmed) {
-      setBookingError('נא להזין שם מלא');
-      alert('נא להזין שם מלא');
-      return;
-    }
-
-    let cleanPhone = String(customerPhone || '').replace(/\D/g, '');
-    if (cleanPhone.startsWith('972')) {
-      cleanPhone = '0' + cleanPhone.slice(3);
-    }
-    if (!/^05\d{8}$/.test(cleanPhone)) {
-      setBookingError('מספר טלפון לא תקין');
-      alert('מספר טלפון לא תקין');
-      return;
-    }
+    const name = customerName.trim();
+    const phone = normalizeIsraeliMobile(customerPhone)!;
+    const dateStr = toDateKey(selectedDate);
+    const request = { customer_name: name, service_id: String(service.id), date: dateStr, start_time: selectedSlot.start };
 
     setSavingBooking(true);
     try {
-      const targetDate = selectedDate instanceof Date ? selectedDate : new Date(selectedDate || Date.now());
-      const dateStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
-
-      const duration = Number(selectedServiceData?.durationMinutes) || 60;
-      const slot = availableSlots.find((s) => s.key === selectedTime);
-      const startTimeStr = (slot?.start || selectedTime || '').slice(0, 5);
-      if (!slot || !/^\d{2}:\d{2}$/.test(startTimeStr)) {
-        throw slotCollision();
-      }
-
-      const [sh, sm] = startTimeStr.split(':').map(Number);
-      const endTotal = (sh || 0) * 60 + (sm || 0) + duration;
-      const endTimeStr = slot.end
-        || `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
-
-      // Re-check live availability so the customer doesn't verify a slot someone else just took.
-      if (!(await isSlotStillFree(dateStr, startTimeStr, endTimeStr))) {
-        throw slotCollision();
-      }
-
-      const bookingRequest = { customer_name: nameTrimmed, service_id: String(selectedServiceData.id), date: dateStr, start_time: startTimeStr };
+      // Re-check live availability so she doesn't verify a slot someone else just took.
+      if (!(await isSlotStillFree(dateStr, selectedSlot.start, selectedSlot.end))) throw codedError('SLOT_COLLISION');
 
       // Returning customer with a valid server session: book directly.
-      if (isPhoneVerified(cleanPhone)) {
+      if (isPhoneVerified(phone)) {
         try {
-          await createBookingOnServer(bookingRequest);
-          setStep('success');
+          await createBookingOnServer(request);
+          finishBooking(name, phone);
           return;
-        } catch (err: unknown) {
-          if (!(isRecord(err) && err.code === 'NOT_VERIFIED')) throw err;
+        } catch (err) {
+          if (errorCode(err) !== 'NOT_VERIFIED') throw err;
           clearAllSessions();
         }
       }
 
-      const sent = await requestOtp(cleanPhone, 'booking');
+      const sent = await requestOtp(phone, 'booking');
       if (!sent.ok) {
-        alert(otpSendFailedMessage(sent.status));
+        toast(otpSendFailedMessage(sent.status), 'error');
         return;
       }
-
-      setTemporaryBookingData({
-        customer_name: nameTrimmed,
-        customer_phone: cleanPhone,
-        service_id: String(selectedServiceData.id),
-        service_title: selectedServiceData.title,
-        service_duration: duration,
-        service_price: selectedServiceData.price,
-        date: dateStr,
-        start_time: startTimeStr,
-        end_time: endTimeStr,
-        cancellation_token: '',
-        status: 'pending',
-        is_verified: false,
-        verification_code: '',
-      });
+      setPendingBooking({ ...request, customer_phone: phone });
       setVerificationCode('');
       setVerificationError('');
-      setBookingError('');
-      setOtpResendFeedback('');
-      setOtpResendCooldown(30);
+      setResendCooldown(30);
       setStep('verification');
-    } catch (err: unknown) {
-      console.error('handleWhatsAppBooking error:', err);
-      const errorDetails = isRecord(err) ? err : {};
-      if (errorDetails.code === 'SLOT_COLLISION') {
-        setSlotsRefreshKey((k) => k + 1);
-        setSelectedTime(null);
-        setStep('calendar');
-        setBookingError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-        alert('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-      } else {
-        setBookingError('שגיאה ברישום התור. אנא נסי שנית.');
-        alert('שגיאה ברישום התור. אנא נסי שנית.');
-      }
+    } catch (err) {
+      console.error('Booking error:', err);
+      if (errorCode(err) === 'SLOT_COLLISION') backToCalendarAfterCollision('השעה שבחרת כבר נתפסה. בחרי בבקשה שעה אחרת.');
+      else toast('משהו השתבש בקביעת התור. נסי שוב.', 'error');
     } finally {
       setSavingBooking(false);
     }
   };
 
-  const handleVerification = async () => {
-    if (!temporaryBookingData || verificationCode.length !== 4 || verifying) return;
+  const verifyAndBook = async (code = verificationCode) => {
+    if (!pendingBooking || code.length !== 4 || verifying) return;
     setVerifying(true);
     setVerificationError('');
-
     try {
-      const result = await verifyOtp(temporaryBookingData.customer_phone, verificationCode);
+      const result = await verifyOtp(pendingBooking.customer_phone, code);
       if (!result.verified) {
         setVerificationError(otpErrorMessage(result.error));
         setVerificationCode('');
         return;
       }
-      createVerifiedSession(temporaryBookingData.customer_phone);
-
-      await createBookingOnServer({
-        customer_name: temporaryBookingData.customer_name,
-        service_id: temporaryBookingData.service_id,
-        date: temporaryBookingData.date,
-        start_time: temporaryBookingData.start_time,
-      });
-
-      setTemporaryBookingData(null);
-      setStep('success');
-    } catch (err: unknown) {
-      console.error('handleVerification error:', err);
-      const errorDetails = isRecord(err) ? err : {};
-      if (errorDetails.code === 'SLOT_COLLISION') {
-        // The phone is already verified, so send her straight back to pick another time.
-        setSlotsRefreshKey((k) => k + 1);
-        setTemporaryBookingData(null);
-        setSelectedTime(null);
-        setStep('calendar');
-        setVerificationError('');
-        alert('השעה שנבחרה נתפסה הרגע על ידי לקוחה אחרת. אנא בחרי שעה אחרת.');
-      } else {
-        setVerificationError('שגיאה בשמירת התור, אנא נסי שנית');
-      }
+      createVerifiedSession(pendingBooking.customer_phone);
+      const { customer_phone, ...request } = pendingBooking;
+      await createBookingOnServer(request);
+      finishBooking(request.customer_name, customer_phone);
+    } catch (err) {
+      console.error('Verification error:', err);
+      if (errorCode(err) === 'SLOT_COLLISION') backToCalendarAfterCollision('השעה שבחרת נתפסה הרגע. בחרי בבקשה שעה אחרת — המספר שלך כבר מאומת.');
+      else setVerificationError('לא הצלחנו לשמור את התור, נסי שוב');
     } finally {
       setVerifying(false);
     }
   };
 
-  const fetchMyAppointments = useCallback(async (phone: string, skipVerification = false) => {
-    const phoneDigits = phone.replace(/\D/g, '');
-    if (!isValidPhoneNumber(phoneDigits)) {
-      setAppointmentsError('נא להזין מספר טלפון נייד תקין בן 10 ספרות (המתחיל ב-05)');
-      setAppointmentsLoading(false);
-      return;
-    }
-    setAppointmentsLoading(true);
-    setAppointmentsError('');
-
-    // With a valid server session, load the bookings directly.
-    if (skipVerification || isPhoneVerified(phoneDigits)) {
-      const res = await fetch('/api/my-bookings', { cache: 'no-store' });
-      if (res.ok) {
-        const { phone: sessionPhone, bookings: list = [] } = await res.json();
-        if (sessionPhone === phoneDigits) {
-          if (list.length === 0) {
-            setAppointmentsError('לא נמצאו תורים רשומים עבור מספר טלפון זה.');
-            setAppointmentsVerified(false);
-          } else {
-            setMyAppointments(list);
-            setAppointmentsVerified(true);
-          }
-          setAppointmentsLoading(false);
-          return;
-        }
-      }
-      clearAllSessions();
-    }
-
-    const sent = await requestOtp(phoneDigits, 'appointments');
-    if (sent.noBookings) {
-      setAppointmentsError('לא נמצאו תורים רשומים עבור מספר טלפון זה.');
-      setAppointmentsVerified(false);
-      setAppointmentsLoading(false);
-      return;
-    }
+  const resendCode = async () => {
+    if (!pendingBooking || resendCooldown > 0) return;
+    const sent = await requestOtp(pendingBooking.customer_phone, 'booking');
     if (!sent.ok) {
-      alert(otpSendFailedMessage(sent.status));
-      setAppointmentsLoading(false);
+      toast(otpSendFailedMessage(sent.status), 'error');
       return;
     }
-
-    setAppointmentsNeedsVerification(true);
-    setOtpResendFeedback('');
-    setOtpResendCooldown(30);
-    setAppointmentsLoading(false);
-  }, []);
-
-  useEffect(() => {
-    if (!showMyAppointments) return;
-    const verifiedPhones = getAllVerifiedPhones();
-    if (verifiedPhones.length > 0) {
-      setAppointmentsPhone(verifiedPhones[0]);
-      void fetchMyAppointments(verifiedPhones[0], true);
-    }
-  }, [showMyAppointments, fetchMyAppointments]);
-
-  const handleAppointmentsVerification = async () => {
-    const phoneDigits = appointmentsPhone.replace(/\D/g, '');
-    if (appointmentsVerificationCode.length !== 4) return;
-
-    const result = await verifyOtp(phoneDigits, appointmentsVerificationCode);
-    if (result.verified) {
-      createVerifiedSession(phoneDigits);
-      setAppointmentsVerificationError('');
-      setAppointmentsNeedsVerification(false);
-      await fetchMyAppointments(phoneDigits, true);
-    } else {
-      setAppointmentsVerificationError(otpErrorMessage(result.error));
-    }
-  };
-
-  const handleResendBookingOtp = async () => {
-    if (!temporaryBookingData || resendingOtp || otpResendCooldown > 0) return;
-    setResendingOtp(true);
-    setOtpResendFeedback('');
+    setVerificationCode('');
     setVerificationError('');
-    try {
-      const sent = await requestOtp(temporaryBookingData.customer_phone, 'booking');
-      if (!sent.ok) {
-        alert(otpSendFailedMessage(sent.status));
-        return;
-      }
-      setVerificationCode('');
-      setOtpResendFeedback('קוד חדש נשלח אלייך!');
-      setOtpResendCooldown(30);
-    } catch (err) {
-      console.error(err);
-      alert(otpSendFailedMessage(0));
-    } finally {
-      setResendingOtp(false);
-    }
+    setResendCooldown(30);
+    toast('שלחנו קוד חדש', 'success');
   };
 
-  const handleResendAppointmentsOtp = async () => {
-    if (resendingOtp || otpResendCooldown > 0) return;
-    setResendingOtp(true);
-    setOtpResendFeedback('');
-    setAppointmentsVerificationError('');
-    try {
-      const sent = await requestOtp(appointmentsPhone.replace(/\D/g, ''), 'appointments');
-      if (!sent.ok) {
-        alert(otpSendFailedMessage(sent.status));
-        return;
-      }
-      setAppointmentsVerificationCode('');
-      setOtpResendFeedback('קוד חדש נשלח אלייך!');
-      setOtpResendCooldown(30);
-    } catch (err) {
-      console.error(err);
-      alert(otpSendFailedMessage(0));
-    } finally {
-      setResendingOtp(false);
-    }
+  const startOver = () => {
+    setSelectedService(null);
+    setSelectedDate(null);
+    setSelectedTime(null);
+    setBookedSummary(null);
+    setStep('services');
   };
 
-  const handleCancelAppointment = async (id: string) => {
-    const appToCancel = myAppointments.find(a => a.id === id);
-    if (!appToCancel) return;
+  const scrollToReviews = () => document.getElementById('reviews')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-    if (isBookingPast(appToCancel.date, appToCancel.start_time)) {
-      alert('לא ניתן לבטל תור שזמנו כבר הגיע או עבר.');
-      return;
-    }
+  /* ---------- Render ---------- */
 
-    if (!confirm('לבטל את התור?')) return;
-    const res = await fetch('/api/my-bookings/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    });
-    if (res.ok) {
-      setMyAppointments(prev => prev.filter(a => a.id !== id));
-    } else if (res.status === 401) {
-      clearAllSessions();
-      setAppointmentsVerified(false);
-      alert('פג תוקף האימות. אנא אמתי את מספר הטלפון שוב.');
-    } else {
-      alert('שגיאה בביטול התור. אנא נסי שנית.');
-    }
-  };
+  const inFlow = step === 'calendar' || step === 'contact' || step === 'verification';
+  const showActionBar = (step === 'services' && !!service) || (step === 'calendar' && !!selectedSlot);
+  const backTarget: Partial<Record<Step, Step>> = { calendar: 'services', contact: 'calendar', verification: 'contact' };
 
-  const formatDateString = (dateStr: string): string => { 
-    if(!dateStr) return '';
-    const [, m, d] = dateStr.split('-').map(Number);
-    return `${d}.${m}`;
-  };
+  const stepHeading = (text: string, sub?: React.ReactNode) => (
+    <div className="mb-5">
+      <h2 ref={headingRef} tabIndex={-1} className="text-[24px] font-bold leading-tight text-stone-900 outline-none">{text}</h2>
+      {sub && <p className="mt-1.5 text-[15px] leading-relaxed text-stone-500">{sub}</p>}
+    </div>
+  );
+
+  const bookingSummaryCard = (
+    <div className={`${CARD} mb-5 flex items-center gap-3 p-3.5`}>
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-sand text-champagne-deep">
+        <CalendarDays size={20} aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-bold text-stone-900">{service?.title}</p>
+        <p className="truncate text-[13px] text-stone-500">
+          {step === 'calendar' || !selectedDate || !selectedSlot
+            ? `${serviceDuration} · ${servicePrice}`
+            : <>{formatLongDate(selectedDate)} · <span dir="ltr" className="tabular-nums">{selectedSlot.start}</span></>}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => setStep(step === 'calendar' ? 'services' : 'calendar')}
+        className="h-10 shrink-0 rounded-xl px-3 text-[14px] font-semibold text-champagne-ink active:bg-sand"
+      >
+        שינוי
+      </button>
+    </div>
+  );
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#FCFBFA] font-sans text-slate-900 selection:bg-[#c9a961]/20 overflow-x-hidden text-right">
-      <button onClick={() => { setShowMyAppointments(true); setMyAppointments([]); setAppointmentsPhone(''); setAppointmentsVerified(false); setAppointmentsNeedsVerification(false); setAppointmentsVerificationCode(''); setAppointmentsError(''); setShowHistory(false); }} className="fixed top-5 left-5 z-[100] bg-white/80 backdrop-blur-md border border-slate-200 text-slate-800 px-5 py-2.5 rounded-full shadow-sm transition-all text-xs font-semibold flex items-center gap-2 active:scale-95"><Calendar size={14} className="text-[#c9a961]" /> התורים שלי</button>
+    <div className="min-h-dvh overflow-x-hidden bg-ivory text-right text-stone-900 selection:bg-champagne/25">
+      <a href="#main" className="sr-only z-[500] rounded-xl bg-stone-900 px-4 py-3 text-white focus:not-sr-only focus:fixed focus:right-4 focus:top-4">
+        דילוג לתוכן הראשי
+      </a>
 
-      <div className="relative w-full h-[264px] md:h-[46vh] overflow-hidden">
-        <Image src="/hero-bg.jpeg" alt="Adar Cosmetics" fill priority className="object-cover brightness-[0.85]" />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-[#FCFBFA]" />
-        <div className="relative h-full flex flex-col items-center justify-center text-center px-4 pt-14 md:pt-8">
-          <div className="bg-white/80 backdrop-blur-xl rounded-[2rem] shadow-2xl px-6 py-5 md:px-16 md:py-12 mb-4 md:mb-6 max-w-md w-full border border-white/50">
-            <h1 className="text-[28px] md:text-5xl font-serif italic text-slate-900 mb-1.5 md:mb-2 uppercase whitespace-nowrap">ADAR COSMETICS</h1>
-            <p className="text-[#c9a961] text-[9px] md:text-[10px] tracking-[0.4em] uppercase font-bold">Boutique Experience</p>
-          </div>
-          <div className="flex items-center justify-center gap-4 md:gap-6">
-            <a href="https://wa.me/972508917748" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Image src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" width={20} height={20} alt="WA" /></a>
-            <a href="tel:0508917748" aria-label="טלפון" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Phone size={19} className="text-[#c9a961]" /></a>
-            <a href="https://waze.com/ul?q=מור 5, אור עקיבא" target="_blank" rel="noopener noreferrer" aria-label="Waze" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><SiWaze size={19} className="text-[#33CCFF]" /></a>
-            <a href="https://www.instagram.com/adar_abergel_cosmetics/" target="_blank" rel="noopener noreferrer" aria-label="Instagram" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Instagram size={19} className="text-[#E1306C]" /></a>
-          </div>
-        </div>
-      </div>
-      
-      <main className="max-w-2xl mx-auto px-4 mt-2 md:mt-6">
-        {step === 'services' && (
-          <div className="animate-in fade-in duration-1000">
-            <p className="text-center text-[10px] tracking-[0.3em] uppercase font-bold text-slate-400 mb-3">בחרי טיפול</p>
-            <div className="grid grid-cols-1 gap-2.5">
-              {services.map((s) => (
-                <div key={s.id} onClick={() => setSelectedService(s.id)} className={`group cursor-pointer px-5 py-4 md:p-6 rounded-[1.5rem] transition-all border shadow-sm ${selectedService === s.id ? 'border-[#c9a961] bg-[#E5E1D8]' : 'border-slate-100 bg-[#FAF9F6] hover:bg-white'}`}>
-                  <div className="flex justify-between items-center gap-3">
-                    <div className="flex flex-col gap-0.5 text-right min-w-0">
-                      <h3 className="text-base md:text-lg font-light text-slate-800 leading-snug">{s.title}</h3>
-                      <p className="text-[10px] tracking-widest uppercase text-slate-400">{/^\d+$/.test(String(s.duration).trim()) ? `${s.duration} דקות` : s.duration}</p>
-                    </div>
-                    <div className="text-left flex flex-col items-end shrink-0"><span className="text-lg md:text-xl font-light text-slate-900 whitespace-nowrap">{s.price}</span><div className={`mt-1 h-[1px] w-5 bg-[#c9a961] ${selectedService === s.id ? 'w-full' : 'group-hover:w-full'}`}></div></div>
-                  </div>
-                </div>
-              ))}
-              {services.length === 0 && (
-                <p className="text-center py-12 text-slate-400 font-light text-sm animate-pulse">טוען רשימת טיפולים מעודכנת...</p>
-              )}
-            </div>
-            {/* Sticky so the CTA stays reachable once a service is picked, without scrolling down to it. */}
-            <div className={`flex justify-center pt-5 ${selectedService ? 'sticky z-20' : ''}`} style={selectedService ? STICKY_CTA_STYLE : undefined}><button onClick={() => setStep('calendar')} disabled={!selectedService} className={`px-14 py-3.5 rounded-full font-semibold transition-all shadow-lg text-sm tracking-widest uppercase ${selectedService ? 'bg-slate-900 text-white shadow-slate-900/30' : 'bg-slate-100 text-slate-300'}`}>המשך לבחירת זמן</button></div>
-            <ReviewsSection />
-          </div>
-        )}
+      <TopBar overHero={step === 'services' && !scrolled} onMyAppointments={() => setShowMyAppointments(true)} />
 
-        {step === 'calendar' && (
-          <div className="space-y-5 md:space-y-8 animate-in fade-in duration-500 bg-white p-5 md:p-10 rounded-[2.25rem] md:rounded-[3rem] shadow-xl border border-slate-50">
-            <button onClick={() => setStep('services')} className="text-slate-400 hover:text-slate-950 flex items-center gap-2 font-medium text-xs uppercase tracking-widest">← חזרה</button>
-            <div className="flex justify-center"><DayPicker mode="single" selected={selectedDate || undefined} onSelect={(date) => { setSelectedDate(date || null); setSelectedTime(null); }} disabled={disabledDates} /></div>
-            {selectedDate && (
-              <div className="grid grid-cols-3 gap-2 md:gap-3">
-                {availableSlots.map((slot) => (
-                  <button key={slot.key} onClick={() => setSelectedTime(slot.key)} className={`py-3 md:py-4 rounded-2xl text-sm font-medium transition-all border ${selectedTime === slot.key ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-[#FAF9F6] border-transparent text-slate-600 hover:border-[#c9a961]/20'}`}>{slot.start}</button>
-                ))}
-              </div>
-            )}
-            <div className={`flex justify-center pt-2 md:pt-4 ${selectedDate && selectedTime ? 'sticky z-20' : ''}`} style={selectedDate && selectedTime ? STICKY_CTA_STYLE : undefined}><button onClick={() => setStep('contact')} disabled={!selectedDate || !selectedTime} className={`px-16 py-3.5 md:py-4 rounded-full font-bold transition-all shadow-xl ${selectedDate && selectedTime ? 'bg-[#c9a961] text-white' : 'bg-slate-100 text-slate-300'}`}>המשך</button></div>
+      {step === 'services' ? (
+        <Hero rating={rating} onRatingClick={scrollToReviews} />
+      ) : (
+        <div style={{ height: `calc(${HEADER_HEIGHT}px + env(safe-area-inset-top))` }} />
+      )}
+
+      {inFlow && (
+        <div className="mx-auto max-w-2xl px-4 pt-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setStep(backTarget[step]!)}
+              className="-mr-2 flex h-11 items-center gap-0.5 rounded-xl px-2 text-[15px] font-semibold text-stone-700 active:bg-stone-900/5"
+            >
+              <ChevronRight size={20} aria-hidden="true" /> חזרה
+            </button>
           </div>
-        )}
-
-        {step === 'contact' && (
-          <div className="space-y-6 md:space-y-8 animate-in fade-in duration-500 bg-white p-6 md:p-12 rounded-[2.25rem] md:rounded-[3rem] shadow-2xl border border-slate-50">
-            <button onClick={() => setStep('calendar')} className="text-slate-400 hover:text-slate-950 flex items-center gap-2 font-medium text-xs uppercase tracking-widest">← חזרה</button>
-            <div className="space-y-5 md:space-y-6 text-center">
-              <h2 className="text-2xl md:text-3xl font-sans font-semibold not-italic leading-tight text-slate-900">פרטי יצירת קשר</h2>
-              <div className="space-y-3 md:space-y-4">
-                <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="שם מלא" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-6 py-4 md:px-8 md:py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" />
-                <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="מספר טלפון" type="tel" inputMode="tel" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-6 py-4 md:px-8 md:py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" dir="ltr" />
-              </div>
-              <button type="button" onClick={handleWhatsAppBooking} disabled={!isFormValid || savingBooking} className={`w-full py-4 md:py-5 rounded-full font-bold text-sm tracking-[0.2em] uppercase shadow-2xl transition-all ${isFormValid ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-300'}`}>{savingBooking ? 'מעבד...' : 'בקשת תור ב-SMS'}</button>
-            </div>
-          </div>
-        )}
-
-        {step === 'verification' && (
-          <div className="flex flex-col items-center space-y-8 md:space-y-10 animate-in fade-in bg-white rounded-[2.25rem] md:rounded-[3rem] px-6 py-10 md:px-10 md:py-20 shadow-xl border border-slate-50">
-            <div className="w-20 h-20 bg-slate-900 rounded-[2rem] flex items-center justify-center text-white shadow-2xl rotate-6"><Lock size={28} /></div>
-            <div className="text-center">
-              <h2 className="text-3xl font-sans font-semibold not-italic leading-tight mb-2">אימות טלפון</h2>
-              <p className="text-[10px] text-slate-400 uppercase font-bold tracking-widest">הזיני את הקוד שנשלח אלייך</p>
-            </div>
-            <OTPInput value={verificationCode} onChange={setVerificationCode} error={verificationError} />
-            <div className="flex flex-col items-center gap-2">
-              {otpResendFeedback && (
-                <p className="text-[10px] font-medium tracking-wider text-[#c9a961] animate-in fade-in">{otpResendFeedback}</p>
-              )}
-              <button
-                type="button"
-                onClick={handleResendBookingOtp}
-                disabled={resendingOtp || otpResendCooldown > 0}
-                className="text-xs text-slate-500 hover:text-slate-800 underline underline-offset-4 tracking-wider transition-colors py-1 disabled:opacity-40 disabled:no-underline disabled:hover:text-slate-500"
-              >
-                {resendingOtp
-                  ? 'שולחת קוד...'
-                  : otpResendCooldown > 0
-                    ? `שלחי שוב בעוד ${otpResendCooldown} שניות`
-                    : 'לא קיבלת קוד? שלחי שוב'}
-              </button>
-            </div>
-            <button onClick={handleVerification} disabled={verifying || verificationCode.length !== 4} className="w-full max-w-xs py-5 bg-slate-900 text-white rounded-full font-bold shadow-2xl uppercase tracking-widest text-[10px] active:scale-95 transition-all">שלחי בקשת תור</button>
-          </div>
-        )}
-
-        {step === 'success' && (
-          <div className="text-center py-24 px-8 space-y-8 bg-white rounded-[4rem] border border-slate-50 shadow-2xl animate-in zoom-in">
-            <div className="w-20 h-20 bg-amber-500 rounded-full flex items-center justify-center mx-auto text-white shadow-2xl animate-bounce"><Check size={36} /></div>
-            <h2 className="text-4xl font-sans font-semibold not-italic leading-tight text-slate-900">הבקשה נשלחה!</h2>
-            <p className="text-slate-500 max-w-sm mx-auto leading-relaxed text-sm">
-              התור שלך שוריין במערכת וממתין כעת לאישור הסופי של אדר. <br />
-              ברגע שהתור יאושר , תקבלי הודעת SMS למכשירך עם פרטי התור המלאים ! ❤️
-            </p>
-            <button onClick={() => window.location.reload()} className="px-16 py-5 bg-slate-950 text-white rounded-full font-bold shadow-2xl uppercase tracking-widest text-xs">סגור</button>
-          </div>
-        )}
-      </main>
-
-      {showMyAppointments && (
-        <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-md z-[200] flex items-center justify-center p-4 animate-in fade-in" onClick={() => setShowMyAppointments(false)}>
-          <div className="bg-[#FCFBFA] rounded-[3.5rem] shadow-2xl max-w-md w-full max-h-[85vh] overflow-hidden flex flex-col animate-in zoom-in-95" onClick={(e) => e.stopPropagation()}>
-            <div className="bg-white px-10 py-8 flex items-center justify-between border-b border-slate-50">
-              <h2 className="text-2xl font-sans font-semibold not-italic leading-tight">{showHistory ? 'היסטוריית הטיפולים שלי' : 'התורים העתידיים שלי'}</h2>
-              <button onClick={() => setShowMyAppointments(false)} className="bg-slate-50 p-2.5 rounded-full text-slate-400"><X size={20} /></button>
-            </div>
-            
-            {appointmentsVerified && !appointmentsNeedsVerification && (
-              <div className="bg-white px-10 py-3 flex gap-3 border-b border-slate-100">
-                <button onClick={() => setShowHistory(false)} className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${!showHistory ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-50 text-slate-400'}`}>תורים קרובים</button>
-                <button onClick={() => setShowHistory(true)} className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all ${showHistory ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-50 text-slate-400'}`}>היסטוריית טיפולים</button>
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto p-10">
-              {appointmentsNeedsVerification ? (
-                <div className="space-y-10 text-center">
-                  <div className="space-y-2">
-                    <p className="text-[10px] tracking-[0.2em] text-[#c9a961] uppercase font-bold">Security Check</p>
-                    <p className="text-sm text-slate-500">נשלח קוד למספר {appointmentsPhone}</p>
-                  </div>
-                  <OTPInput value={appointmentsVerificationCode} onChange={setAppointmentsVerificationCode} error={appointmentsVerificationError} />
-                  <div className="flex flex-col items-center gap-2">
-                    {otpResendFeedback && (
-                      <p className="text-[10px] font-medium tracking-wider text-[#c9a961] animate-in fade-in">{otpResendFeedback}</p>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleResendAppointmentsOtp}
-                      disabled={resendingOtp || otpResendCooldown > 0}
-                      className="text-xs text-slate-500 hover:text-slate-800 underline underline-offset-4 tracking-wider transition-colors py-1 disabled:opacity-40 disabled:no-underline disabled:hover:text-slate-500"
-                    >
-                      {resendingOtp
-                        ? 'שולחת קוד...'
-                        : otpResendCooldown > 0
-                          ? `שלחי שוב בעוד ${otpResendCooldown} שניות`
-                          : 'לא קיבלת קוד? שלחי שוב'}
-                    </button>
-                  </div>
-                  <button onClick={handleAppointmentsVerification} className="w-full py-5 bg-slate-900 text-white rounded-full font-bold shadow-xl text-[10px] tracking-widest uppercase active:scale-95 transition-all">אמת וצפה בתורים</button>
-                </div>
-              ) : !appointmentsVerified ? (
-                <div className="space-y-8 text-center">
-                  <p className="text-slate-400 text-sm">הזיני מספר טלפון כדי לצפות בתורים שלך</p>
-                  {appointmentsError && (
-                    <p className="text-red-500 text-[11px] font-bold uppercase tracking-wider animate-in fade-in bg-red-50/50 border border-red-100 rounded-xl py-2 px-4 max-w-xs mx-auto">
-                      {appointmentsError}
-                    </p>
-                  )}
-                  <input type="tel" value={appointmentsPhone} onChange={(e) => { setAppointmentsPhone(e.target.value); if(appointmentsError) setAppointmentsError(''); }} placeholder="050-0000000" className="w-full bg-white border border-slate-100 rounded-[2rem] px-8 py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-xl font-light shadow-sm" dir="ltr" />
-                  <button onClick={() => fetchMyAppointments(appointmentsPhone)} disabled={appointmentsLoading} className="w-full py-5 bg-slate-900 text-white rounded-full font-bold shadow-2xl text-xs tracking-widest uppercase active:scale-95">{appointmentsLoading ? 'שולח קוד...' : 'חפש תורים'}</button>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {!showHistory ? (
-                    splitAppointments.future.length === 0 ? (
-                      <div className="text-center py-10 flex flex-col items-center justify-center gap-3 opacity-30">
-                        <Calendar size={32} className="text-slate-400" />
-                        <p className="font-sans text-sm font-medium not-italic leading-normal">אין לך תורים עתידיים כרגע</p>
-                      </div>
-                    ) : (
-                      splitAppointments.future.map((app) => (
-                        <div key={app.id} className="bg-white rounded-[2rem] p-8 border border-slate-50 shadow-sm transition-all hover:shadow-md text-right animate-in fade-in">
-                          <div className="flex justify-between items-center mb-2">
-                            <h4 className="font-semibold not-italic text-slate-800 text-lg leading-tight truncate">{app.service_title}</h4>
-                            <span className={`text-[10px] font-bold leading-tight px-2.5 py-1 rounded-lg border ${
-                              app.status === 'pending' 
-                                ? 'bg-amber-50 text-amber-700 border-amber-200/50 animate-pulse' 
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200/50'
-                            }`}>
-                              {app.status === 'pending' ? 'ממתין לאישור של אדר' : 'מאושר - נתראה! ❤️'}
-                            </span>
-                          </div>
-                          <p className="text-slate-400 text-xs mb-6">{formatDateString(app.date)} בשעה {app.start_time}</p>
-                          <button onClick={() => handleCancelAppointment(app.id!)} className="text-red-400 font-bold text-[9px] uppercase tracking-[0.2em] hover:text-red-600 transition-colors underline underline-offset-8">ביטול תור</button>
-                        </div>
-                      ))
-                    )
-                  ) : (
-                    splitAppointments.past.length === 0 ? (
-                      <div className="text-center py-10 flex flex-col items-center justify-center gap-3 opacity-30">
-                        <History size={32} className="text-slate-400" />
-                        <p className="font-sans text-sm font-medium not-italic leading-normal">אין עדיין טיפולים קודמים מתועדים במערכת</p>
-                      </div>
-                    ) : (
-                      splitAppointments.past.map((app) => (
-                        <div key={app.id} className="bg-slate-50/50 rounded-[2rem] p-8 border border-slate-100 text-right animate-in fade-in opacity-85">
-                          <div className="flex justify-between items-center mb-2">
-                            <h4 className="font-semibold not-italic text-slate-700 text-base leading-tight truncate">{app.service_title}</h4>
-                            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 bg-slate-100 border border-slate-200/60 px-3 py-1 rounded-xl">בוצע</span>
-                          </div>
-                          <p className="text-slate-400 text-xs">{formatDateString(app.date)} • בשעה {app.start_time}</p>
-                        </div>
-                      ))
-                    )
-                  )}
-                  
-                  <button onClick={() => { clearAllSessions(); void fetch('/api/session', { method: 'DELETE' }); setAppointmentsVerified(false); }} className="w-full text-[9px] text-slate-300 tracking-[0.3em] uppercase mt-10 font-bold hover:text-slate-500 transition-colors flex items-center justify-center gap-2"><RotateCcw size={10} /> Log out / Change Number</button>
-                </div>
-              )}
-            </div>
+          <div className="mt-1">
+            <StepIndicator current={STEP_NUMBER[step]} />
           </div>
         </div>
       )}
 
-      <footer className="w-full py-8 md:py-12 text-center text-[10px] font-bold tracking-[0.1em] text-slate-400 flex items-center justify-center gap-3 md:gap-4 relative z-30 font-sans select-none">
-        <button onClick={() => setShowAccessibilityModal(true)} className="hover:text-[#c9a961] active:text-[#c9a961] transition-colors cursor-pointer text-slate-400/80">הצהרת נגישות</button>
-        <span className="text-slate-200/50">•</span>
-        <span className="text-[9px] tracking-[0.4em] uppercase text-slate-300 font-light">© 2026 Adar Cosmetics</span>
-        <span className="text-slate-200/50">•</span>
-        <button onClick={() => setShowPrivacyModal(true)} className="hover:text-[#c9a961] active:text-[#c9a961] transition-colors cursor-pointer text-slate-400/80">מדיניות פרטיות</button>
+      <main id="main" className={`mx-auto max-w-2xl px-4 pb-6 ${inFlow ? 'pt-6' : 'pt-5'}`}>
+        {/* ---------------- Step 1: services ---------------- */}
+        {step === 'services' && (
+          <div className="anim-fade-up">
+            <section aria-labelledby="services-title">
+              <div className="mb-3 flex items-end justify-between">
+                <h2 id="services-title" ref={headingRef} tabIndex={-1} className="text-[22px] font-bold text-stone-900 outline-none">בחרי טיפול</h2>
+                {servicesLoaded && services.length > 0 && <span className="text-[13px] text-stone-400">{services.length} טיפולים</span>}
+              </div>
+
+              {!servicesLoaded ? (
+                <div className="space-y-2.5" aria-busy="true" aria-label="טוען טיפולים">
+                  {[0, 1, 2, 3, 4].map(i => <div key={i} className="skeleton h-[4.5rem] rounded-[1.375rem]" />)}
+                </div>
+              ) : services.length === 0 ? (
+                <div className={`${CARD} p-6 text-center text-[15px] text-stone-500`}>
+                  לא הצלחנו לטעון את הטיפולים. כדאי לרענן את הדף, או{' '}
+                  <a href={BUSINESS.whatsapp} className="font-semibold text-champagne-ink underline underline-offset-4">לכתוב לנו בוואטסאפ</a>.
+                </div>
+              ) : (
+                <div role="radiogroup" aria-labelledby="services-title" className="space-y-2.5">
+                  {services.map(s => {
+                    const active = selectedService === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setSelectedService(active ? null : s.id)}
+                        className={`flex w-full items-center gap-3.5 rounded-[1.375rem] border p-4 text-right transition-all duration-200 active:scale-[0.99] ${
+                          active
+                            ? 'border-champagne bg-[#FDF8F2] shadow-[0_0_0_1px_var(--color-champagne),0_14px_30px_-18px_rgba(165,126,92,0.6)]'
+                            : 'border-stone-900/[0.06] bg-white shadow-[0_1px_2px_rgba(28,25,23,0.04)] hover:border-stone-900/15'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition-all ${
+                            active ? 'border-champagne bg-champagne text-white' : 'border-stone-300 bg-white'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {active && <Check size={14} strokeWidth={3} />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[16px] font-semibold leading-snug text-stone-900">{s.title}</span>
+                          <span className="mt-0.5 flex items-center gap-1 text-[13px] text-stone-500">
+                            <Clock size={13} aria-hidden="true" /> {formatDuration(s.duration_minutes, s.duration)}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[17px] font-bold tabular-nums text-stone-900">{formatPrice(s.price)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <ReviewsSection onSummary={setRating} />
+          </div>
+        )}
+
+        {/* ---------------- Step 2: date & time ---------------- */}
+        {step === 'calendar' && (
+          <div className="anim-fade-up">
+            {stepHeading('מתי נוח לך להגיע?')}
+            {bookingSummaryCard}
+
+            <div className={`${CARD} p-3`}>
+              <MonthCalendar selected={selectedDate} onSelect={selectDate} isDisabled={isDayDisabled} maxDate={maxDate} />
+            </div>
+
+            <div ref={slotsRef} className="scroll-mt-24">
+              {!selectedDate ? (
+                <p className="mt-5 flex items-center justify-center gap-2 text-center text-[14px] text-stone-500">
+                  <CalendarDays size={16} aria-hidden="true" /> בחרי יום כדי לראות את השעות הפנויות
+                </p>
+              ) : (
+                <section className="mt-6" aria-labelledby="slots-title" aria-busy={loadingDay}>
+                  <h3 id="slots-title" className="mb-3 text-[17px] font-bold text-stone-900">{formatLongDate(selectedDate)}</h3>
+                  {loadingDay ? (
+                    <div className="grid grid-cols-3 gap-2">
+                      {Array.from({ length: 9 }).map((_, i) => <div key={i} className="skeleton h-12 rounded-xl" />)}
+                    </div>
+                  ) : slotGroups.length === 0 ? (
+                    <div className={`${CARD} p-5 text-center`}>
+                      <p className="text-[16px] font-bold text-stone-900">אין שעות פנויות ביום הזה</p>
+                      <p className="mt-1 text-[14px] text-stone-500">אפשר לבחור יום אחר, או לכתוב לאדר ולבדוק אם מתפנה מקום.</p>
+                      <a href={BUSINESS.whatsapp} target="_blank" rel="noopener noreferrer" className={`${BTN_SECONDARY} mt-4`}>
+                        <FaWhatsapp size={18} className="text-[#25D366]" aria-hidden="true" /> שאלה בוואטסאפ
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      {slotGroups.map(group => (
+                        <div key={group.id} role="radiogroup" aria-label={group.label}>
+                          <p className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-stone-500">
+                            <group.icon size={15} aria-hidden="true" /> {group.label}
+                          </p>
+                          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                            {group.slots.map(slot => {
+                              const active = selectedTime === slot.key;
+                              return (
+                                <button
+                                  key={slot.key}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  aria-label={`${slot.start} עד ${slot.end}`}
+                                  onClick={() => setSelectedTime(active ? null : slot.key)}
+                                  className={`h-12 rounded-xl border text-[16px] font-semibold tabular-nums transition-all duration-150 active:scale-95 ${
+                                    active
+                                      ? 'border-stone-900 bg-stone-900 text-white shadow-[0_8px_18px_-8px_rgba(28,25,23,0.7)]'
+                                      : 'border-stone-900/10 bg-white text-stone-800 hover:border-champagne'
+                                  }`}
+                                >
+                                  {slot.start}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ---------------- Step 3: details ---------------- */}
+        {step === 'contact' && (
+          <div className="anim-fade-up">
+            {stepHeading('כמעט סיימנו', 'לאן לשלוח את האישור על התור?')}
+            {bookingSummaryCard}
+
+            <form onSubmit={submitContact} noValidate className="space-y-4">
+              <div>
+                <label htmlFor="customer-name" className={FIELD_LABEL}>שם מלא</label>
+                <input
+                  id="customer-name"
+                  value={customerName}
+                  onChange={(e) => { setCustomerName(e.target.value); setFieldErrors(f => ({ ...f, name: undefined })); }}
+                  autoComplete="name"
+                  enterKeyHint="next"
+                  placeholder="איך קוראים לך?"
+                  aria-invalid={!!fieldErrors.name}
+                  aria-describedby={fieldErrors.name ? 'name-error' : undefined}
+                  className={`${FIELD} ${fieldErrors.name ? '!border-red-300' : ''}`}
+                />
+                {fieldErrors.name && <p id="name-error" role="alert" className="mt-1.5 text-[14px] text-red-600">{fieldErrors.name}</p>}
+              </div>
+              <div>
+                <label htmlFor="customer-phone" className={FIELD_LABEL}>טלפון נייד</label>
+                <input
+                  id="customer-phone"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel-national"
+                  enterKeyHint="send"
+                  dir="ltr"
+                  value={customerPhone}
+                  onChange={(e) => { setCustomerPhone(e.target.value); setFieldErrors(f => ({ ...f, phone: undefined })); }}
+                  placeholder="050-000-0000"
+                  aria-invalid={!!fieldErrors.phone}
+                  aria-describedby={fieldErrors.phone ? 'phone-error' : 'phone-hint'}
+                  className={`${FIELD} text-right ${fieldErrors.phone ? '!border-red-300' : ''}`}
+                />
+                {fieldErrors.phone ? (
+                  <p id="phone-error" role="alert" className="mt-1.5 text-[14px] text-red-600">{fieldErrors.phone}</p>
+                ) : (
+                  <p id="phone-hint" className="mt-1.5 flex items-center gap-1.5 text-[13px] text-stone-500">
+                    <MessageSquareText size={14} aria-hidden="true" /> נשלח לך קוד אימות ב-SMS
+                  </p>
+                )}
+              </div>
+
+              <button type="submit" disabled={savingBooking} className={`${BTN_PRIMARY} !mt-6`}>
+                {savingBooking ? <><Spinner /> רגע אחד...</> : <>המשך לאימות <ChevronLeft size={19} aria-hidden="true" /></>}
+              </button>
+              <p className="text-center text-[13px] leading-relaxed text-stone-500">
+                בהמשך את מאשרת את{' '}
+                <button type="button" onClick={() => setShowPrivacy(true)} className="font-semibold text-stone-700 underline underline-offset-4">מדיניות הפרטיות</button>
+              </p>
+            </form>
+          </div>
+        )}
+
+        {/* ---------------- Step 4: verification ---------------- */}
+        {step === 'verification' && pendingBooking && (
+          <div className="anim-fade-up text-center">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-[1.25rem] bg-sand text-champagne-deep">
+              <MessageSquareText size={28} aria-hidden="true" />
+            </div>
+            <h2 ref={headingRef} tabIndex={-1} className="text-[24px] font-bold text-stone-900 outline-none">הזיני את הקוד שקיבלת</h2>
+            <p className="mt-1.5 text-[15px] text-stone-500">
+              שלחנו SMS עם קוד בן 4 ספרות ל-<span dir="ltr" className="font-semibold text-stone-900">{formatPhone(pendingBooking.customer_phone)}</span>
+            </p>
+
+            <div className="mt-7">
+              <OTPInput
+                value={verificationCode}
+                onChange={(v) => { setVerificationCode(v); setVerificationError(''); }}
+                onComplete={(v) => void verifyAndBook(v)}
+                error={verificationError}
+                disabled={verifying}
+              />
+            </div>
+
+            <button type="button" onClick={() => void verifyAndBook()} disabled={verifying || verificationCode.length !== 4} className={`${BTN_PRIMARY} mt-2`}>
+              {verifying ? <><Spinner /> קובעת את התור...</> : 'אישור וקביעת התור'}
+            </button>
+
+            <div className="mt-3 flex items-center justify-center gap-4 text-[14px]">
+              <button type="button" onClick={resendCode} disabled={resendCooldown > 0} className="h-11 px-2 font-semibold text-champagne-ink disabled:font-normal disabled:text-stone-400">
+                {resendCooldown > 0 ? `שליחה חוזרת בעוד ${resendCooldown} שנ׳` : 'לא הגיע? שליחה חוזרת'}
+              </button>
+              <span className="h-4 w-px bg-stone-300" aria-hidden="true" />
+              <button type="button" onClick={() => setStep('contact')} className="h-11 px-2 font-semibold text-stone-600">שינוי מספר</button>
+            </div>
+          </div>
+        )}
+
+        {/* ---------------- Done ---------------- */}
+        {step === 'success' && (
+          <div className="pt-4 text-center">
+            <div className="anim-pop-in mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-champagne-light via-champagne to-champagne-deep shadow-[0_18px_40px_-14px_rgba(165,126,92,0.8)]">
+              <svg width="38" height="38" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path className="anim-draw-check" d="M5 12.5l4.5 4.5L19 7.5" stroke="white" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+            <h2 ref={headingRef} tabIndex={-1} className="anim-fade-up mt-5 text-[26px] font-bold text-stone-900 outline-none">הבקשה נשלחה!</h2>
+            <p className="anim-fade-up mx-auto mt-2 max-w-xs text-[15px] leading-relaxed text-stone-500">
+              התור שמור לך וממתין לאישור של אדר. ברגע שיאושר, תקבלי SMS עם כל הפרטים.
+            </p>
+
+            {bookedSummary && (
+              <>
+                <div className={`${CARD} anim-fade-up mt-6 divide-y divide-stone-900/[0.06] px-4 text-right`}>
+                  <SummaryRow icon={Star} label="טיפול" value={bookedSummary.title} />
+                  <SummaryRow icon={CalendarDays} label="מועד" value={formatLongDate(bookedSummary.date)} />
+                  <SummaryRow icon={Clock} label="שעה" value={<span dir="ltr" className="tabular-nums">{bookedSummary.start}–{bookedSummary.end}</span>} />
+                  {bookedSummary.price && <SummaryRow icon={Wallet} label="מחיר" value={bookedSummary.price} />}
+                  <SummaryRow icon={MapPin} label="כתובת" value={BUSINESS.address} />
+                </div>
+
+                <div className="anim-fade-up mt-4 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => addToCalendar({ title: `${bookedSummary.title} · Adar Cosmetics`, date: bookedSummary.date, start: bookedSummary.start, end: bookedSummary.end })}
+                    className={BTN_SECONDARY}
+                  >
+                    <CalendarPlus size={18} aria-hidden="true" /> הוספה ליומן
+                  </button>
+                  <a href={BUSINESS.waze} target="_blank" rel="noopener noreferrer" className={BTN_SECONDARY}>
+                    <Navigation size={18} aria-hidden="true" /> ניווט
+                  </a>
+                </div>
+              </>
+            )}
+
+            <button type="button" onClick={startOver} className={`${BTN_PRIMARY} mt-3`}>סיום</button>
+          </div>
+        )}
+      </main>
+
+      {showActionBar && step === 'services' && service && (
+        <ActionBar>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-bold text-stone-900">{service.title}</p>
+            <p className="text-[13px] text-stone-500">{serviceDuration} · {servicePrice}</p>
+          </div>
+          <button type="button" onClick={() => setStep('calendar')} className={`${BTN_PRIMARY} !w-auto shrink-0 px-6`}>
+            בחירת מועד <ChevronLeft size={19} aria-hidden="true" />
+          </button>
+        </ActionBar>
+      )}
+      {showActionBar && step === 'calendar' && selectedDate && selectedSlot && (
+        <ActionBar>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-bold text-stone-900">{formatLongDate(selectedDate)}</p>
+            <p className="text-[13px] text-stone-500">בשעה <span dir="ltr" className="tabular-nums">{selectedSlot.start}</span></p>
+          </div>
+          <button type="button" onClick={() => setStep('contact')} className={`${BTN_PRIMARY} !w-auto shrink-0 px-7`}>
+            המשך <ChevronLeft size={19} aria-hidden="true" />
+          </button>
+        </ActionBar>
+      )}
+
+      <footer className={`mx-auto max-w-2xl px-4 pt-6 text-center ${showActionBar ? 'pb-32' : 'pb-10'}`} style={showActionBar ? undefined : { paddingBottom: 'max(2.5rem, env(safe-area-inset-bottom))' }}>
+        <div className="mx-auto mb-5 h-px w-16 bg-champagne/40" aria-hidden="true" />
+        <p className="font-[family-name:var(--font-playfair)] text-[17px] italic text-stone-800">Adar Cosmetics</p>
+        <p className="mt-1 text-[13px] text-stone-500">{BUSINESS.address} · <a href={`tel:${BUSINESS.phone}`} dir="ltr" className="tabular-nums">{BUSINESS.phoneDisplay}</a></p>
+        <div className="mt-3 flex items-center justify-center gap-1 text-[13px]">
+          <button type="button" onClick={() => setShowAccessibility(true)} className="h-10 px-2 font-medium text-stone-600 underline-offset-4 hover:underline">הצהרת נגישות</button>
+          <span className="text-stone-300" aria-hidden="true">·</span>
+          <button type="button" onClick={() => setShowPrivacy(true)} className="h-10 px-2 font-medium text-stone-600 underline-offset-4 hover:underline">מדיניות פרטיות</button>
+        </div>
+        <p className="mt-1 text-[12px] text-stone-400" dir="ltr">© {new Date().getFullYear()} Adar Cosmetics</p>
       </footer>
+
+      <MyAppointmentsSheet
+        open={showMyAppointments}
+        onClose={() => setShowMyAppointments(false)}
+        onBookNew={() => { setShowMyAppointments(false); startOver(); }}
+      />
+      <AccessibilitySheet open={showAccessibility} onClose={() => setShowAccessibility(false)} />
+      <PrivacySheet open={showPrivacy} onClose={() => setShowPrivacy(false)} />
     </div>
   );
 }
