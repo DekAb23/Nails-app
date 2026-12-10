@@ -3,6 +3,7 @@ import { randomInt } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/server/supabaseAdmin';
 import { sendSms } from '@/lib/server/sms';
 import { clientIp, hashCode, normalizePhone, rateLimit } from '@/lib/server/auth';
+import { findPastTreatment } from '@/lib/server/reviews';
 
 const CODE_TTL_MINUTES = 10;
 const RESEND_COOLDOWN_SECONDS = 25;
@@ -12,7 +13,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const phone = normalizePhone(body.phone);
-    const purpose = body.purpose === 'appointments' ? 'appointments' : 'booking';
+    const purpose = body.purpose === 'appointments' || body.purpose === 'review' ? body.purpose : 'booking';
     if (!phone) {
       return NextResponse.json({ error: 'INVALID_PHONE' }, { status: 400 });
     }
@@ -34,6 +35,11 @@ export async function POST(request: NextRequest) {
       if (!count) {
         return NextResponse.json({ success: false, reason: 'NO_BOOKINGS' });
       }
+    }
+
+    // Reviews are open only to customers who already had a treatment.
+    if (purpose === 'review' && !(await findPastTreatment(db, phone))) {
+      return NextResponse.json({ success: false, reason: 'NOT_ELIGIBLE' });
     }
 
     const { data: existing } = await db.from('otp_codes').select('*').eq('phone', phone).maybeSingle();

@@ -73,6 +73,162 @@ type BlockedTimeSlot = {
   end_time: string;
 };
 
+type ReviewRow = {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  rating: number;
+  comment: string;
+  status: 'published' | 'hidden';
+  created_at: string;
+};
+
+/** Manager view of customer reviews: hide/show or delete. Customers publish through /api/reviews. */
+function ReviewsAdminSheet({ onClose }: { onClose: () => void }) {
+  const [rows, setRows] = useState<ReviewRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [filter, setFilter] = useState<'all' | 'published' | 'hidden'>('all');
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from('reviews')
+        .select('id, customer_name, customer_phone, rating, comment, status, created_at')
+        .order('created_at', { ascending: false });
+      if (cancelled) return;
+      if (error) {
+        setLoadError(error.code === 'PGRST205' ? 'טבלת הביקורות עדיין לא נוצרה. יש להריץ את reviews_setup.sql ב-Supabase.' : 'שגיאה בטעינת הביקורות');
+      } else {
+        setRows((data || []) as ReviewRow[]);
+      }
+      setLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const published = rows.filter(r => r.status === 'published');
+  const average = published.length ? published.reduce((s, r) => s + r.rating, 0) / published.length : 0;
+  const visible = filter === 'all' ? rows : rows.filter(r => r.status === filter);
+
+  const toggle = async (row: ReviewRow) => {
+    const status = row.status === 'published' ? 'hidden' : 'published';
+    setBusyId(row.id);
+    const { error } = await supabase.from('reviews').update({ status }).eq('id', row.id);
+    setBusyId(null);
+    if (error) {
+      alert('שגיאה בעדכון הביקורת');
+      return;
+    }
+    setRows(prev => prev.map(r => (r.id === row.id ? { ...r, status } : r)));
+    await logActivity('review', `ביקורת של ${row.customer_name} ${status === 'hidden' ? 'הוסתרה' : 'הוצגה מחדש'}`);
+  };
+
+  const remove = async (row: ReviewRow) => {
+    if (!confirm(`למחוק לצמיתות את הביקורת של ${row.customer_name}?`)) return;
+    setBusyId(row.id);
+    const { error } = await supabase.from('reviews').delete().eq('id', row.id);
+    setBusyId(null);
+    if (error) {
+      alert('שגיאה במחיקת הביקורת');
+      return;
+    }
+    setRows(prev => prev.filter(r => r.id !== row.id));
+    await logActivity('review', `ביקורת של ${row.customer_name} נמחקה`);
+  };
+
+  return (
+    <div className={SCRIM} onClick={onClose} role="dialog" aria-modal="true" aria-label="ביקורות לקוחות">
+      <div className={`${SHEET} max-h-[94dvh] overflow-y-auto px-4 pt-3 text-right sm:max-w-md`} onClick={(e) => e.stopPropagation()}>
+        <SheetHandle />
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[20px] font-bold text-stone-900">ביקורות לקוחות</h2>
+            <p className="mt-0.5 text-[13.5px] text-stone-500">ביקורות מתפרסמות מיד. אפשר להסתיר או למחוק כל ביקורת.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="סגירה" className={`${ACTION_CIRCLE} bg-stone-100 text-stone-600`}>
+            <X size={19} />
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="flex h-40 items-center justify-center text-stone-400"><Loader2 className="animate-spin" /></div>
+        ) : loadError ? (
+          <p className="mt-6 rounded-2xl bg-amber-50 p-4 text-[14px] leading-relaxed text-amber-800 ring-1 ring-inset ring-amber-500/20">{loadError}</p>
+        ) : (
+          <>
+            <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-2xl bg-[#C29B76]/10 p-3 ring-1 ring-inset ring-[#C29B76]/20">
+                <div className="flex items-center justify-center gap-1 text-[22px] font-bold tabular-nums text-stone-900">
+                  {average ? average.toFixed(1) : '—'} <Star size={16} className="text-[#C29B76]" fill="currentColor" />
+                </div>
+                <div className="text-[12px] text-stone-500">ממוצע מוצג</div>
+              </div>
+              <div className="rounded-2xl bg-stone-50 p-3 ring-1 ring-inset ring-stone-900/[0.06]">
+                <div className="text-[22px] font-bold tabular-nums text-stone-900">{published.length}</div>
+                <div className="text-[12px] text-stone-500">מוצגות</div>
+              </div>
+              <div className="rounded-2xl bg-stone-50 p-3 ring-1 ring-inset ring-stone-900/[0.06]">
+                <div className="text-[22px] font-bold tabular-nums text-stone-900">{rows.length - published.length}</div>
+                <div className="text-[12px] text-stone-500">מוסתרות</div>
+              </div>
+            </div>
+
+            <div className="mt-3 flex gap-1.5 rounded-2xl bg-stone-100 p-1">
+              {([['all', 'הכל'], ['published', 'מוצגות'], ['hidden', 'מוסתרות']] as const).map(([id, label]) => (
+                <button key={id} type="button" onClick={() => setFilter(id)}
+                  className={`h-10 flex-1 rounded-xl text-[14px] font-semibold transition-all ${filter === id ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {visible.length === 0 ? (
+              <p className="py-10 text-center text-[14px] text-stone-400">אין ביקורות להצגה</p>
+            ) : (
+              <ul className="mt-3 space-y-2 pb-2">
+                {visible.map(r => (
+                  <li key={r.id} className={`rounded-2xl p-3.5 ring-1 ring-inset ${r.status === 'hidden' ? 'bg-stone-50 opacity-70 ring-stone-900/[0.06]' : 'bg-white ring-stone-900/[0.08]'}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[15px] font-bold text-stone-900">{r.customer_name}</span>
+                          {r.status === 'hidden' && <span className="rounded-md bg-stone-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600">מוסתרת</span>}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[12.5px] text-stone-500">
+                          <span className="flex gap-0.5">
+                            {[1, 2, 3, 4, 5].map(i => <Star key={i} size={12} className={i <= r.rating ? 'text-[#C29B76]' : 'text-stone-200'} fill="currentColor" strokeWidth={0} />)}
+                          </span>
+                          <a href={`tel:${r.customer_phone}`} dir="ltr" className="tabular-nums">{r.customer_phone}</a>
+                          <span>· {new Date(r.created_at).toLocaleDateString('he-IL')}</span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-1.5">
+                        <button type="button" disabled={busyId === r.id} onClick={() => toggle(r)}
+                          aria-label={r.status === 'published' ? 'הסתרה' : 'הצגה'}
+                          className={`${ACTION_CIRCLE} h-10 w-10 bg-stone-100 text-stone-600`}>
+                          {r.status === 'published' ? <EyeOff size={17} /> : <Eye size={17} />}
+                        </button>
+                        <button type="button" disabled={busyId === r.id} onClick={() => remove(r)} aria-label="מחיקה"
+                          className={`${ACTION_CIRCLE} h-10 w-10 bg-red-50 text-red-600`}>
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
+                    </div>
+                    {r.comment && <p className="mt-2 whitespace-pre-line text-[14px] leading-relaxed text-stone-700">{r.comment}</p>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 type ActivityEntry = {
   id: string;
   created_at: string;
@@ -398,6 +554,7 @@ export default function AdminPage() {
   // Zero-footprint analytics sheet (additive UI only)
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
+  const [isReviewsOpen, setIsReviewsOpen] = useState(false);
   const [isDayEditorOpen, setIsDayEditorOpen] = useState(false);
   const [isEditingRange, setIsEditingRange] = useState(false);
   const [showAllChanges, setShowAllChanges] = useState(false);
@@ -3729,6 +3886,7 @@ export default function AdminPage() {
                 { label: 'שירותים ומחירון', icon: Sparkles, onClick: () => goToTab('services'), active: activeTab === 'services' },
                 { label: 'תובנות והכנסות', icon: BarChart3, onClick: () => { setIsMoreOpen(false); setIsAnalyticsOpen(true); }, active: false },
                 { label: 'פעילות אחרונה', icon: History, onClick: () => goToTab('activity'), active: activeTab === 'activity' },
+                { label: 'ביקורות לקוחות', icon: Star, onClick: () => { setIsMoreOpen(false); setIsReviewsOpen(true); }, active: false },
               ].map(({ label, icon: Icon, onClick, active }) => (
                 <button
                   key={label}
@@ -3753,6 +3911,8 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      {isReviewsOpen && <ReviewsAdminSheet onClose={() => setIsReviewsOpen(false)} />}
 
       {/* ---------------- Bottom tab bar ---------------- */}
       <nav

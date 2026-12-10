@@ -58,3 +58,4 @@ Run these once in the Supabase SQL Editor:
 - `bookings_no_overlap.sql` – database constraint that prevents two active bookings from overlapping.
 - `security_hardening.sql` – part 1 (verification codes table) before deploying the server-side booking flow; part 2 (locks the bookings table) only after it is live.
 - `business_hours_sync.sql` – syncs the weekly `business_hours` table with the current hours. Run it **before** deploying the version that reads weekly hours from the database; afterwards the manager edits them in the admin under "זמינות" → "שעות פעילות קבועות".
+- `reviews_setup.sql` – creates the `reviews` table. Customers who verified their phone by SMS and had a past confirmed treatment can post one review (1–5 stars + comment); it is published immediately and the manager can hide or delete it in the admin under "עוד" → "ביקורות לקוחות".

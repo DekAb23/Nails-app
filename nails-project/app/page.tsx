@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import Image from 'next/image';
 import { SiWaze } from 'react-icons/si';
 import { Instagram, Phone, Calendar, Check, X, Lock, RotateCcw, History } from 'lucide-react';
@@ -10,6 +10,8 @@ import { format } from 'date-fns';
 import { supabase, Booking, BlockedDate, BlockedTimeSlot, DailySchedule, Service } from '@/lib/supabase';
 import { isPhoneVerified, createVerifiedSession, clearAllSessions, getAllVerifiedPhones } from '@/lib/session';
 import { fetchWeeklyHours, FALLBACK_WEEKLY_HOURS, WeeklyHours } from '@/lib/businessHours';
+import OTPInput from '@/components/OTPInput';
+import ReviewsSection from '@/components/ReviewsSection';
 
 type Step = 'services' | 'calendar' | 'contact' | 'verification' | 'success';
 
@@ -30,6 +32,8 @@ type TemporaryBookingData = {
   verification_code: string;
 };
 
+const STICKY_CTA_STYLE = { bottom: 'max(1rem, env(safe-area-inset-bottom))' };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -40,50 +44,6 @@ function isValidPhoneNumber(phone: string): boolean {
   return /^05\d{8}$/.test(digits);
 }
 
-function OTPInput({ value, onChange, error }: { value: string, onChange: (val: string) => void, error?: string }) {
-  const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  
-  const digits = useMemo(() => {
-    const arr = value.split('').slice(0, 4);
-    while (arr.length < 4) arr.push('');
-    return arr;
-  }, [value]);
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>, index: number) => {
-    const val = e.target.value.replace(/\D/g, '').slice(-1);
-    const newDigits = [...digits];
-    newDigits[index] = val;
-    onChange(newDigits.join(''));
-    if (val && index < 3) inputs.current[index + 1]?.focus();
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent, index: number) => {
-    if (e.key === 'Backspace' && !digits[index] && index > 0) {
-      inputs.current[index - 1]?.focus();
-    }
-  };
-
-  return (
-    <div className="flex flex-col items-center gap-4">
-      <div className="flex gap-3" dir="ltr">
-        {[0, 1, 2, 3].map((i) => (
-          <input
-            key={i}
-            ref={(el) => { inputs.current[i] = el; }}
-            type="tel"
-            inputMode="numeric"
-            maxLength={1}
-            value={digits[i]}
-            onChange={(e) => handleChange(e, i)}
-            onKeyDown={(e) => handleKeyDown(e, i)}
-            className={`w-12 h-14 md:w-14 md:h-16 bg-white border ${error ? 'border-red-300' : 'border-slate-100'} rounded-2xl text-center text-2xl font-light shadow-sm focus:ring-1 focus:ring-[#c9a961] outline-none transition-all`}
-          />
-        ))}
-      </div>
-      {error && <p className="text-red-500 text-[10px] font-bold uppercase tracking-widest animate-pulse">{error}</p>}
-    </div>
-  );
-}
 
 export default function Home() {
   const [step, setStep] = useState<Step>('services');
@@ -634,35 +594,36 @@ export default function Home() {
     <div dir="rtl" className="min-h-screen bg-[#FCFBFA] font-sans text-slate-900 selection:bg-[#c9a961]/20 overflow-x-hidden text-right">
       <button onClick={() => { setShowMyAppointments(true); setMyAppointments([]); setAppointmentsPhone(''); setAppointmentsVerified(false); setAppointmentsNeedsVerification(false); setAppointmentsVerificationCode(''); setAppointmentsError(''); setShowHistory(false); }} className="fixed top-5 left-5 z-[100] bg-white/80 backdrop-blur-md border border-slate-200 text-slate-800 px-5 py-2.5 rounded-full shadow-sm transition-all text-xs font-semibold flex items-center gap-2 active:scale-95"><Calendar size={14} className="text-[#c9a961]" /> התורים שלי</button>
 
-      <div className="relative w-full h-[40vh] md:h-[50vh] overflow-hidden">
+      <div className="relative w-full h-[264px] md:h-[46vh] overflow-hidden">
         <Image src="/hero-bg.jpeg" alt="Adar Cosmetics" fill priority className="object-cover brightness-[0.85]" />
         <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-[#FCFBFA]" />
-        <div className="relative h-full flex flex-col items-center justify-center text-center px-4 pt-8">
-          <div className="bg-white/80 backdrop-blur-xl rounded-[2.5rem] shadow-2xl px-10 py-10 md:px-16 md:py-14 mb-6 max-w-md w-full border border-white/50">
-            <h1 className="text-4xl md:text-5xl font-serif italic text-slate-900 mb-2 uppercase">ADAR COSMETICS</h1>
-            <p className="text-[#c9a961] text-[10px] tracking-[0.4em] uppercase font-bold">Boutique Experience</p>
+        <div className="relative h-full flex flex-col items-center justify-center text-center px-4 pt-14 md:pt-8">
+          <div className="bg-white/80 backdrop-blur-xl rounded-[2rem] shadow-2xl px-6 py-5 md:px-16 md:py-12 mb-4 md:mb-6 max-w-md w-full border border-white/50">
+            <h1 className="text-[28px] md:text-5xl font-serif italic text-slate-900 mb-1.5 md:mb-2 uppercase whitespace-nowrap">ADAR COSMETICS</h1>
+            <p className="text-[#c9a961] text-[9px] md:text-[10px] tracking-[0.4em] uppercase font-bold">Boutique Experience</p>
           </div>
-          <div className="flex items-center justify-center gap-6">
-            <a href="https://wa.me/972508917748" target="_blank" rel="noopener noreferrer" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Image src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" width={24} height={24} alt="WA" /></a>
-            <a href="tel:0508917748" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Phone size={22} className="text-[#c9a961]" /></a>
-            <a href="https://waze.com/ul?q=מור 5, אור עקיבא" target="_blank" rel="noopener noreferrer" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><SiWaze size={22} className="text-[#33CCFF]" /></a>
-            <a href="https://www.instagram.com/adar_abergel_cosmetics/" target="_blank" rel="noopener noreferrer" className="w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Instagram size={22} className="text-[#E1306C]" /></a>
+          <div className="flex items-center justify-center gap-4 md:gap-6">
+            <a href="https://wa.me/972508917748" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Image src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" width={20} height={20} alt="WA" /></a>
+            <a href="tel:0508917748" aria-label="טלפון" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Phone size={19} className="text-[#c9a961]" /></a>
+            <a href="https://waze.com/ul?q=מור 5, אור עקיבא" target="_blank" rel="noopener noreferrer" aria-label="Waze" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><SiWaze size={19} className="text-[#33CCFF]" /></a>
+            <a href="https://www.instagram.com/adar_abergel_cosmetics/" target="_blank" rel="noopener noreferrer" aria-label="Instagram" className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-white shadow-lg flex items-center justify-center border border-white"><Instagram size={19} className="text-[#E1306C]" /></a>
           </div>
         </div>
       </div>
       
-      <main className="max-w-2xl mx-auto px-4 mt-6">
+      <main className="max-w-2xl mx-auto px-4 mt-2 md:mt-6">
         {step === 'services' && (
-          <div className="space-y-6 animate-in fade-in duration-1000">
-            <div className="grid grid-cols-1 gap-4">
+          <div className="animate-in fade-in duration-1000">
+            <p className="text-center text-[10px] tracking-[0.3em] uppercase font-bold text-slate-400 mb-3">בחרי טיפול</p>
+            <div className="grid grid-cols-1 gap-2.5">
               {services.map((s) => (
-                <div key={s.id} onClick={() => setSelectedService(s.id)} className={`group cursor-pointer p-7 rounded-[2rem] transition-all border shadow-sm ${selectedService === s.id ? 'border-[#c9a961] bg-[#E5E1D8]' : 'border-slate-100 bg-[#FAF9F6] hover:bg-white'}`}>
-                  <div className="flex justify-between items-center">
-                    <div className="flex flex-col gap-1 text-right">
-                      <h3 className="text-lg font-light text-slate-800">{s.title}</h3>
-                      <p className="text-[10px] tracking-widest uppercase text-slate-400">{s.duration}</p>
+                <div key={s.id} onClick={() => setSelectedService(s.id)} className={`group cursor-pointer px-5 py-4 md:p-6 rounded-[1.5rem] transition-all border shadow-sm ${selectedService === s.id ? 'border-[#c9a961] bg-[#E5E1D8]' : 'border-slate-100 bg-[#FAF9F6] hover:bg-white'}`}>
+                  <div className="flex justify-between items-center gap-3">
+                    <div className="flex flex-col gap-0.5 text-right min-w-0">
+                      <h3 className="text-base md:text-lg font-light text-slate-800 leading-snug">{s.title}</h3>
+                      <p className="text-[10px] tracking-widest uppercase text-slate-400">{/^\d+$/.test(String(s.duration).trim()) ? `${s.duration} דקות` : s.duration}</p>
                     </div>
-                    <div className="text-left flex flex-col items-end"><span className="text-xl font-light text-slate-900">{s.price}</span><div className={`mt-1 h-[1px] w-5 bg-[#c9a961] ${selectedService === s.id ? 'w-full' : 'group-hover:w-full'}`}></div></div>
+                    <div className="text-left flex flex-col items-end shrink-0"><span className="text-lg md:text-xl font-light text-slate-900 whitespace-nowrap">{s.price}</span><div className={`mt-1 h-[1px] w-5 bg-[#c9a961] ${selectedService === s.id ? 'w-full' : 'group-hover:w-full'}`}></div></div>
                   </div>
                 </div>
               ))}
@@ -670,41 +631,43 @@ export default function Home() {
                 <p className="text-center py-12 text-slate-400 font-light text-sm animate-pulse">טוען רשימת טיפולים מעודכנת...</p>
               )}
             </div>
-            <div className="flex justify-center pt-8"><button onClick={() => setStep('calendar')} disabled={!selectedService} className={`px-16 py-4 rounded-full font-semibold transition-all shadow-lg text-sm tracking-widest uppercase ${selectedService ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-300'}`}>המשך לבחירת זמן</button></div>
+            {/* Sticky so the CTA stays reachable once a service is picked, without scrolling down to it. */}
+            <div className={`flex justify-center pt-5 ${selectedService ? 'sticky z-20' : ''}`} style={selectedService ? STICKY_CTA_STYLE : undefined}><button onClick={() => setStep('calendar')} disabled={!selectedService} className={`px-14 py-3.5 rounded-full font-semibold transition-all shadow-lg text-sm tracking-widest uppercase ${selectedService ? 'bg-slate-900 text-white shadow-slate-900/30' : 'bg-slate-100 text-slate-300'}`}>המשך לבחירת זמן</button></div>
+            <ReviewsSection />
           </div>
         )}
 
         {step === 'calendar' && (
-          <div className="space-y-8 animate-in fade-in duration-500 bg-white p-10 rounded-[3rem] shadow-xl border border-slate-50">
+          <div className="space-y-5 md:space-y-8 animate-in fade-in duration-500 bg-white p-5 md:p-10 rounded-[2.25rem] md:rounded-[3rem] shadow-xl border border-slate-50">
             <button onClick={() => setStep('services')} className="text-slate-400 hover:text-slate-950 flex items-center gap-2 font-medium text-xs uppercase tracking-widest">← חזרה</button>
-            <div className="flex justify-center p-2"><DayPicker mode="single" selected={selectedDate || undefined} onSelect={(date) => { setSelectedDate(date || null); setSelectedTime(null); }} disabled={disabledDates} /></div>
+            <div className="flex justify-center"><DayPicker mode="single" selected={selectedDate || undefined} onSelect={(date) => { setSelectedDate(date || null); setSelectedTime(null); }} disabled={disabledDates} /></div>
             {selectedDate && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-2 md:gap-3">
                 {availableSlots.map((slot) => (
-                  <button key={slot.key} onClick={() => setSelectedTime(slot.key)} className={`py-4 rounded-2xl text-sm font-medium transition-all border ${selectedTime === slot.key ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-[#FAF9F6] border-transparent text-slate-600 hover:border-[#c9a961]/20'}`}>{slot.start}</button>
+                  <button key={slot.key} onClick={() => setSelectedTime(slot.key)} className={`py-3 md:py-4 rounded-2xl text-sm font-medium transition-all border ${selectedTime === slot.key ? 'bg-slate-900 text-white border-slate-900 shadow-md' : 'bg-[#FAF9F6] border-transparent text-slate-600 hover:border-[#c9a961]/20'}`}>{slot.start}</button>
                 ))}
               </div>
             )}
-            <div className="flex justify-center pt-4"><button onClick={() => setStep('contact')} disabled={!selectedDate || !selectedTime} className={`px-16 py-4 rounded-full font-bold transition-all shadow-xl ${selectedDate && selectedTime ? 'bg-[#c9a961] text-white' : 'bg-slate-100 text-slate-300'}`}>המשך</button></div>
+            <div className={`flex justify-center pt-2 md:pt-4 ${selectedDate && selectedTime ? 'sticky z-20' : ''}`} style={selectedDate && selectedTime ? STICKY_CTA_STYLE : undefined}><button onClick={() => setStep('contact')} disabled={!selectedDate || !selectedTime} className={`px-16 py-3.5 md:py-4 rounded-full font-bold transition-all shadow-xl ${selectedDate && selectedTime ? 'bg-[#c9a961] text-white' : 'bg-slate-100 text-slate-300'}`}>המשך</button></div>
           </div>
         )}
 
         {step === 'contact' && (
-          <div className="space-y-8 animate-in fade-in duration-500 bg-white p-12 rounded-[3rem] shadow-2xl border border-slate-50">
+          <div className="space-y-6 md:space-y-8 animate-in fade-in duration-500 bg-white p-6 md:p-12 rounded-[2.25rem] md:rounded-[3rem] shadow-2xl border border-slate-50">
             <button onClick={() => setStep('calendar')} className="text-slate-400 hover:text-slate-950 flex items-center gap-2 font-medium text-xs uppercase tracking-widest">← חזרה</button>
-            <div className="space-y-6 text-center">
-              <h2 className="text-3xl font-sans font-semibold not-italic leading-tight text-slate-900">פרטי יצירת קשר</h2>
-              <div className="space-y-4">
-                <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="שם מלא" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-8 py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" />
-                <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="מספר טלפון" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-8 py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" dir="ltr" />
+            <div className="space-y-5 md:space-y-6 text-center">
+              <h2 className="text-2xl md:text-3xl font-sans font-semibold not-italic leading-tight text-slate-900">פרטי יצירת קשר</h2>
+              <div className="space-y-3 md:space-y-4">
+                <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="שם מלא" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-6 py-4 md:px-8 md:py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" />
+                <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="מספר טלפון" type="tel" inputMode="tel" className="w-full bg-[#FAF9F6] border-none rounded-2xl px-6 py-4 md:px-8 md:py-5 outline-none focus:ring-1 focus:ring-[#c9a961] text-center text-lg font-light" dir="ltr" />
               </div>
-              <button type="button" onClick={handleWhatsAppBooking} disabled={!isFormValid || savingBooking} className={`w-full py-5 rounded-full font-bold text-sm tracking-[0.2em] uppercase shadow-2xl transition-all ${isFormValid ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-300'}`}>{savingBooking ? 'מעבד...' : 'בקשת תור ב-SMS'}</button>
+              <button type="button" onClick={handleWhatsAppBooking} disabled={!isFormValid || savingBooking} className={`w-full py-4 md:py-5 rounded-full font-bold text-sm tracking-[0.2em] uppercase shadow-2xl transition-all ${isFormValid ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-300'}`}>{savingBooking ? 'מעבד...' : 'בקשת תור ב-SMS'}</button>
             </div>
           </div>
         )}
 
         {step === 'verification' && (
-          <div className="flex flex-col items-center py-20 space-y-10 animate-in fade-in bg-white rounded-[3rem] p-10 shadow-xl border border-slate-50">
+          <div className="flex flex-col items-center space-y-8 md:space-y-10 animate-in fade-in bg-white rounded-[2.25rem] md:rounded-[3rem] px-6 py-10 md:px-10 md:py-20 shadow-xl border border-slate-50">
             <div className="w-20 h-20 bg-slate-900 rounded-[2rem] flex items-center justify-center text-white shadow-2xl rotate-6"><Lock size={28} /></div>
             <div className="text-center">
               <h2 className="text-3xl font-sans font-semibold not-italic leading-tight mb-2">אימות טלפון</h2>
@@ -851,7 +814,7 @@ export default function Home() {
         </div>
       )}
 
-      <footer className="w-full py-12 text-center text-[10px] font-bold tracking-[0.1em] text-slate-400 flex items-center justify-center gap-3 md:gap-4 relative z-30 font-sans select-none">
+      <footer className="w-full py-8 md:py-12 text-center text-[10px] font-bold tracking-[0.1em] text-slate-400 flex items-center justify-center gap-3 md:gap-4 relative z-30 font-sans select-none">
         <button onClick={() => setShowAccessibilityModal(true)} className="hover:text-[#c9a961] active:text-[#c9a961] transition-colors cursor-pointer text-slate-400/80">הצהרת נגישות</button>
         <span className="text-slate-200/50">•</span>
         <span className="text-[9px] tracking-[0.4em] uppercase text-slate-300 font-light">© 2026 Adar Cosmetics</span>
