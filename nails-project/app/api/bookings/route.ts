@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin';
 import { getCustomerPhone } from '@/lib/server/auth';
-import { MANAGER_PHONE, sendSms } from '@/lib/server/sms';
+import { notifyManager } from '@/lib/server/push';
 import { isSlotFree, keepBookingIfFirst } from '@/lib/bookingGuard';
 import { FALLBACK_WEEKLY_HOURS } from '@/lib/businessHours';
 
@@ -110,10 +110,13 @@ export async function POST(request: NextRequest) {
     if (!(await keepBookingIfFirst(db, inserted))) return conflict();
 
     const formattedTime = startTime;
-    await sendSms(
-      MANAGER_PHONE,
-      `אדר, ממתינה בקשת תור חדשה לאישור שלך!\nלקוחה: ${customerName}\nטיפול: ${service.title}\nזמן: ${d}/${m} בשעה ${formattedTime}\nטלפון: ${phone}\n\nהכנסי לאפליקציית הניהול לאשר או לדחות.`
-    );
+    await notifyManager({
+      title: 'בקשת תור חדשה ✨',
+      body: `${customerName} · ${service.title}\n${d}/${m} בשעה ${formattedTime}`,
+      url: '/admin?tab=approvals',
+      tag: `booking-${inserted.id}`,
+      sms: `אדר, ממתינה בקשת תור חדשה לאישור שלך!\nלקוחה: ${customerName}\nטיפול: ${service.title}\nזמן: ${d}/${m} בשעה ${formattedTime}\nטלפון: ${phone}\n\nהכנסי לאפליקציית הניהול לאשר או לדחות.`,
+    });
     await logServerActivity('booking_requested', `בקשת תור חדשה: ${customerName} ל-${d}/${m} בשעה ${formattedTime}`);
 
     return NextResponse.json({

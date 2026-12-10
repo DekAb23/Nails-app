@@ -47,6 +47,7 @@ Set these variables in `.env.local` for local development and in the deployment 
 - `SMS_SENDER`
 - `SUPABASE_SERVICE_ROLE_KEY` – server-only key (Supabase → Settings → API → `service_role`). Used by the API routes; never expose it in client code.
 - `CRON_SECRET` – random secret the external scheduler must send to `/api/reminders`, either as `Authorization: Bearer <secret>` or as `?secret=<secret>`.
+- `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` – keys for push notifications to the manager (generate with `npx web-push generate-vapid-keys`; the subject is the site URL or a `mailto:` address). Without them, manager notifications fall back to SMS.
 - `SESSION_SECRET` (optional) – signs the customer session cookie; defaults to the service role key.
 
 Do not commit `.env.local` or share SMS provider credentials or server keys. SMS delivery requires all four `SMS_*` variables to be configured.
@@ -59,3 +60,4 @@ Run these once in the Supabase SQL Editor:
 - `security_hardening.sql` – part 1 (verification codes table) before deploying the server-side booking flow; part 2 (locks the bookings table) only after it is live.
 - `business_hours_sync.sql` – syncs the weekly `business_hours` table with the current hours. Run it **before** deploying the version that reads weekly hours from the database; afterwards the manager edits them in the admin under "זמינות" → "שעות פעילות קבועות".
 - `reviews_setup.sql` – creates the `reviews` table. Customers who verified their phone by SMS and had a past confirmed treatment can post one review (1–5 stars + comment); it is published immediately and the manager can hide or delete it in the admin under "עוד" → "ביקורות לקוחות".
+- `push_setup.sql` – creates the `push_subscriptions` table. The manager installs the admin to the home screen (on iPhone: Share → Add to Home Screen, iOS 16.4+), then enables notifications in the admin under "עוד" → "התראות לטלפון". New booking requests, customer cancellations and new reviews then arrive as push notifications; if no device receives one, booking/cancellation alerts are sent by SMS instead.

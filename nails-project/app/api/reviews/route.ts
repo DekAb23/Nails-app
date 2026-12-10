@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin';
 import { clientIp, getCustomerPhone, rateLimit } from '@/lib/server/auth';
 import { findPastTreatment, PublicReview, REVIEW_MAX_LENGTH, shortName } from '@/lib/server/reviews';
+import { sendPushToManager } from '@/lib/server/push';
 
 const LIST_LIMIT = 30;
 
@@ -93,6 +94,9 @@ export async function POST(request: NextRequest) {
     if (error) throw error;
 
     await logServerActivity('review', `${existing ? 'ביקורת עודכנה' : 'ביקורת חדשה'}: ${name} (${rating}★)`);
+    if (!existing) {
+      await sendPushToManager({ title: `ביקורת חדשה ${'★'.repeat(rating)}`, body: `${name}: ${comment.slice(0, 120)}`, url: '/admin', tag: 'review' }).catch(() => 0);
+    }
     return NextResponse.json({ success: true, updated: !!existing });
   } catch (error) {
     console.error('Review save error:', error);

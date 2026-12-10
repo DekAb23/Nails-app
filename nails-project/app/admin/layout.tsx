@@ -10,6 +10,9 @@ const heebo = Heebo({
 export const metadata: Metadata = {
   title: 'ניהול | Adar Cosmetics',
   robots: { index: false, follow: false },
+  // Installing from the admin opens the admin (needed for push notifications on iPhone).
+  manifest: '/admin.webmanifest',
+  appleWebApp: { capable: true, title: 'Adar ניהול', statusBarStyle: 'default' },
 };
 
 export const viewport: Viewport = {

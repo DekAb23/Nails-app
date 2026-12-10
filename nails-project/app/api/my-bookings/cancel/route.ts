@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin';
 import { getCustomerPhone } from '@/lib/server/auth';
-import { MANAGER_PHONE, sendSms } from '@/lib/server/sms';
+import { notifyManager } from '@/lib/server/push';
 
 const israelNow = () => {
   const f = new Intl.DateTimeFormat('en-CA', {
@@ -38,10 +38,13 @@ export async function POST(request: NextRequest) {
     if (error) throw error;
 
     const [, m, d] = booking.date.split('-').map(Number);
-    await sendSms(
-      MANAGER_PHONE,
-      `אדר, לקוחה ביטלה תור:\nשם: ${booking.customer_name}\nזמן: ${d}.${m} בשעה ${booking.start_time}\nטיפול: ${booking.service_title}`
-    );
+    await notifyManager({
+      title: 'לקוחה ביטלה תור',
+      body: `${booking.customer_name} · ${booking.service_title}\n${d}/${m} בשעה ${booking.start_time.slice(0, 5)} — השעה התפנתה`,
+      url: '/admin',
+      tag: `cancel-${booking.id}`,
+      sms: `אדר, לקוחה ביטלה תור:\nשם: ${booking.customer_name}\nזמן: ${d}.${m} בשעה ${booking.start_time}\nטיפול: ${booking.service_title}`,
+    });
     await logServerActivity('booking_cancelled_by_customer', `${booking.customer_name} ביטלה את התור ל-${d}/${m} בשעה ${booking.start_time.slice(0, 5)}`);
     return NextResponse.json({ success: true });
   } catch (error) {

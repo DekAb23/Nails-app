@@ -9,7 +9,7 @@ import {
   MessageCircle, Trash2, LogOut, History, Sliders, AlertTriangle, X, Lock,
   Star, Heart, Search, Sparkles, Edit3, Plus, Bell, CheckCircle2,
   Loader2, CalendarDays, Inbox, CheckCheck, BarChart3, LayoutGrid, RefreshCw,
-  ChevronDown, Coffee, ChevronRight, ChevronLeft, CalendarRange, Pencil, Moon, Sun, Mail, Eye, EyeOff, type LucideIcon
+  ChevronDown, Coffee, ChevronRight, ChevronLeft, CalendarRange, Pencil, Moon, Sun, Mail, Eye, EyeOff, BellOff, Share, SquarePlus, Smartphone, type LucideIcon
 } from 'lucide-react';
 import { supabase, Booking, BlockedDate, DailySchedule, Service, logActivity } from '@/lib/supabase';
 import { isSlotFree, keepBookingIfFirst } from '@/lib/bookingGuard';
@@ -397,6 +397,217 @@ async function sendAdminSms(phone: string, message: string): Promise<boolean> {
   return res.ok;
 }
 
+/* ------------------------------------------------------------------ *
+ * Push notifications (manager devices)
+ * ------------------------------------------------------------------ */
+
+type PushStatus = 'loading' | 'unsupported' | 'ios-install' | 'denied' | 'off' | 'on';
+
+const pushSupported = () =>
+  typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = () => typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isStandalone = () =>
+  typeof window !== 'undefined' &&
+  (window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true);
+
+function vapidKeyBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const padded = (base64 + '='.repeat((4 - (base64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(padded);
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+async function authedFetch(url: string, init: RequestInit = {}) {
+  const { data: { session } } = await supabase.auth.getSession();
+  return fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token ?? ''}`, ...(init.headers || {}) },
+  });
+}
+
+/** Keeps the server copy of this device's subscription in sync (e.g. after the DB table was created). */
+async function syncPushSubscription(): Promise<boolean> {
+  if (!pushSupported() || Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.register('/sw.js');
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return false;
+  const res = await authedFetch('/api/push', { method: 'POST', body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel() }) });
+  return res.ok;
+}
+
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : 'מחשב';
+}
+
+function PushSettingsSheet({ onClose, onStatus }: { onClose: () => void; onStatus: (on: boolean) => void }) {
+  const [status, setStatus] = useState<PushStatus>('loading');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      if (!pushSupported()) {
+        setStatus(isIOS() && !isStandalone() ? 'ios-install' : 'unsupported');
+        return;
+      }
+      if (Notification.permission === 'denied') return setStatus('denied');
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      const sub = await reg.pushManager.getSubscription();
+      setStatus(sub && Notification.permission === 'granted' ? 'on' : 'off');
+    })().catch(() => setStatus('unsupported'));
+  }, []);
+
+  const enable = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setStatus(permission === 'denied' ? 'denied' : 'off');
+        return;
+      }
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      const key = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
+      const sub = (await reg.pushManager.getSubscription())
+        ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes(key) }));
+      const res = await authedFetch('/api/push', { method: 'POST', body: JSON.stringify({ ...sub.toJSON(), label: deviceLabel() }) });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setMessage({ tone: 'error', text: json.error === 'NOT_SET_UP' ? 'צריך קודם להריץ את push_setup.sql ב-Supabase.' : 'ההרשמה נכשלה, נסי שוב.' });
+        return;
+      }
+      setStatus('on');
+      onStatus(true);
+      setMessage({ tone: 'ok', text: 'ההתראות הופעלו! אפשר לשלוח התראת בדיקה.' });
+      await logActivity('push', `התראות הופעלו במכשיר (${deviceLabel()})`);
+    } catch (err) {
+      console.error('Push enable error:', err);
+      setMessage({ tone: 'error', text: 'לא הצלחנו להפעיל התראות במכשיר הזה.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) {
+        await authedFetch('/api/push', { method: 'DELETE', body: JSON.stringify({ endpoint: sub.endpoint }) });
+        await sub.unsubscribe();
+      }
+      setStatus('off');
+      onStatus(false);
+      setMessage({ tone: 'ok', text: 'ההתראות כובו. הודעות יגיעו שוב ב-SMS.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await authedFetch('/api/push/test', { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      setMessage(json.delivered > 0
+        ? { tone: 'ok', text: 'נשלחה התראת בדיקה — היא אמורה להופיע בעוד רגע.' }
+        : { tone: 'error', text: 'ההתראה לא נשלחה. נסי לכבות ולהפעיל מחדש.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={SCRIM} onClick={() => !busy && onClose()} role="dialog" aria-modal="true" aria-label="התראות לטלפון">
+      <div className={`${SHEET} max-h-[94dvh] overflow-y-auto px-4 pt-3 text-right sm:max-w-md`} onClick={(e) => e.stopPropagation()}>
+        <SheetHandle />
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[20px] font-bold text-stone-900">התראות לטלפון</h2>
+            <p className="mt-0.5 text-[13.5px] leading-relaxed text-stone-500">
+              בקשות תור, ביטולים וביקורות יגיעו כהתראה מהאפליקציה — בחינם, במקום SMS.
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="סגירה" className={`${ACTION_CIRCLE} bg-stone-100 text-stone-600`}>
+            <X size={19} />
+          </button>
+        </div>
+
+        <div className="mt-4">
+          {status === 'loading' && <div className="flex h-32 items-center justify-center text-stone-400"><Loader2 className="animate-spin" /></div>}
+
+          {status === 'ios-install' && (
+            <div className="rounded-2xl bg-[#C29B76]/10 p-4 ring-1 ring-inset ring-[#C29B76]/25">
+              <p className="text-[15px] font-bold text-stone-900">קודם מתקינים את האפליקציה</p>
+              <p className="mt-1 text-[14px] leading-relaxed text-stone-600">באייפון התראות עובדות רק מהאפליקציה שעל מסך הבית:</p>
+              <ol className="mt-3 space-y-2.5 text-[14.5px] text-stone-800">
+                <li className="flex items-center gap-2.5"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white font-bold text-[#8B6747]">1</span>בספארי, לוחצים על <Share size={17} className="inline text-[#0A84FF]" aria-label="שיתוף" /> למטה</li>
+                <li className="flex items-center gap-2.5"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white font-bold text-[#8B6747]">2</span>בוחרים ״הוסף למסך הבית״ <SquarePlus size={17} className="inline" aria-hidden="true" /></li>
+                <li className="flex items-center gap-2.5"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white font-bold text-[#8B6747]">3</span>פותחים את ״Adar ניהול״ ממסך הבית וחוזרים לכאן</li>
+              </ol>
+            </div>
+          )}
+
+          {status === 'unsupported' && (
+            <p className="rounded-2xl bg-stone-50 p-4 text-[14px] leading-relaxed text-stone-600 ring-1 ring-inset ring-stone-900/[0.06]">
+              הדפדפן הזה לא תומך בהתראות. באייפון צריך iOS 16.4 ומעלה ולפתוח מהאפליקציה שבמסך הבית. באנדרואיד — Chrome.
+            </p>
+          )}
+
+          {status === 'denied' && (
+            <div className="rounded-2xl bg-amber-50 p-4 text-[14px] leading-relaxed text-amber-900 ring-1 ring-inset ring-amber-500/20">
+              <p className="font-bold">ההתראות חסומות במכשיר</p>
+              <p className="mt-1">באייפון: הגדרות ← התראות ← Adar ניהול ← לאפשר התראות. אחר כך לחזור לכאן.</p>
+            </div>
+          )}
+
+          {(status === 'off' || status === 'on') && (
+            <div className={`flex items-center gap-3 rounded-2xl p-4 ring-1 ring-inset ${status === 'on' ? 'bg-emerald-50 ring-emerald-600/15' : 'bg-stone-50 ring-stone-900/[0.06]'}`}>
+              <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${status === 'on' ? 'bg-emerald-500 text-white' : 'bg-white text-stone-500'}`}>
+                {status === 'on' ? <Bell size={20} /> : <BellOff size={20} />}
+              </span>
+              <div>
+                <p className="text-[15.5px] font-bold text-stone-900">{status === 'on' ? 'ההתראות פעילות במכשיר הזה' : 'ההתראות כבויות'}</p>
+                <p className="text-[13px] text-stone-500">{status === 'on' ? 'אם ההתראה לא תגיע מסיבה כלשהי, יישלח SMS כגיבוי.' : 'כרגע ההודעות מגיעות ב-SMS.'}</p>
+              </div>
+            </div>
+          )}
+
+          {message && (
+            <p role="status" className={`mt-3 rounded-2xl p-3 text-[14px] ${message.tone === 'ok' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>
+              {message.text}
+            </p>
+          )}
+
+          <div className="mt-4 space-y-2 pb-1">
+            {status === 'off' && (
+              <button type="button" onClick={enable} disabled={busy} className={`${BTN_DARK} h-14 text-[16px]`}>
+                {busy ? <Loader2 size={18} className="animate-spin" /> : <Bell size={18} />} הפעלת התראות
+              </button>
+            )}
+            {status === 'on' && (
+              <>
+                <button type="button" onClick={test} disabled={busy} className={`${BTN_DARK} h-14 text-[16px]`}>
+                  {busy ? <Loader2 size={18} className="animate-spin" /> : <Smartphone size={18} />} שליחת התראת בדיקה
+                </button>
+                <button type="button" onClick={disable} disabled={busy} className="h-12 w-full rounded-2xl text-[15px] font-semibold text-stone-600 ring-1 ring-inset ring-stone-900/10 active:bg-stone-50">
+                  כיבוי התראות במכשיר הזה
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function LoginForm({ onLoginSuccess }: { onLoginSuccess: (session: Session) => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -555,6 +766,8 @@ export default function AdminPage() {
   const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [isReviewsOpen, setIsReviewsOpen] = useState(false);
+  const [isPushOpen, setIsPushOpen] = useState(false);
+  const [pushOn, setPushOn] = useState(false);
   const [isDayEditorOpen, setIsDayEditorOpen] = useState(false);
   const [isEditingRange, setIsEditingRange] = useState(false);
   const [showAllChanges, setShowAllChanges] = useState(false);
@@ -1339,6 +1552,17 @@ export default function AdminPage() {
     setIsMoreOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // After login: keep this device's push registration fresh, and honor ?tab= links from notifications.
+  useEffect(() => {
+    if (!session) return;
+    syncPushSubscription().then(setPushOn).catch(() => setPushOn(false));
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'approvals' || tab === 'daily' || tab === 'calendar') {
+      setActiveTab(tab);
+      window.history.replaceState(null, '', '/admin');
+    }
+  }, [session]);
 
   // Guard against double taps that would send duplicate SMS messages.
   const runApprove = async (booking: Booking) => {
@@ -3887,6 +4111,7 @@ export default function AdminPage() {
                 { label: 'תובנות והכנסות', icon: BarChart3, onClick: () => { setIsMoreOpen(false); setIsAnalyticsOpen(true); }, active: false },
                 { label: 'פעילות אחרונה', icon: History, onClick: () => goToTab('activity'), active: activeTab === 'activity' },
                 { label: 'ביקורות לקוחות', icon: Star, onClick: () => { setIsMoreOpen(false); setIsReviewsOpen(true); }, active: false },
+                { label: pushOn ? 'התראות פעילות' : 'התראות לטלפון', icon: pushOn ? Bell : BellOff, onClick: () => { setIsMoreOpen(false); setIsPushOpen(true); }, active: false },
               ].map(({ label, icon: Icon, onClick, active }) => (
                 <button
                   key={label}
@@ -3913,6 +4138,7 @@ export default function AdminPage() {
       )}
 
       {isReviewsOpen && <ReviewsAdminSheet onClose={() => setIsReviewsOpen(false)} />}
+      {isPushOpen && <PushSettingsSheet onClose={() => setIsPushOpen(false)} onStatus={setPushOn} />}
 
       {/* ---------------- Bottom tab bar ---------------- */}
       <nav

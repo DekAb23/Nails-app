@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin';
+import { notifyManager } from '@/lib/server/push';
 
 type Params = { params: Promise<{ token: string }> };
 
@@ -29,6 +30,14 @@ export async function POST(_request: NextRequest, { params }: Params) {
     const { error } = await getSupabaseAdmin().from('bookings').update({ status: 'cancelled' }).eq('id', booking.id);
     if (error) return NextResponse.json({ error: 'SERVER_ERROR' }, { status: 500 });
     await logServerActivity('booking_cancelled_by_link', `${booking.customer_name} ביטלה תור דרך קישור ביטול (${booking.date} ${String(booking.start_time).slice(0, 5)})`);
+    const [, m, d] = String(booking.date).split('-').map(Number);
+    await notifyManager({
+      title: 'לקוחה ביטלה תור',
+      body: `${booking.customer_name} · ${booking.service_title}\n${d}/${m} בשעה ${String(booking.start_time).slice(0, 5)} — השעה התפנתה`,
+      url: '/admin',
+      tag: `cancel-${booking.id}`,
+      sms: `אדר, לקוחה ביטלה תור (דרך קישור הביטול):\nשם: ${booking.customer_name}\nזמן: ${d}.${m} בשעה ${String(booking.start_time).slice(0, 5)}\nטיפול: ${booking.service_title}`,
+    });
   }
   return NextResponse.json({ success: true });
 }
