@@ -1,17 +1,44 @@
 'use client';
 
-import { useState, useMemo, useEffect, useRef } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import Image from 'next/image';
 import { SiWaze } from 'react-icons/si';
-import { Instagram, Phone, Calendar, Check, X, Lock, Sparkles, ChevronLeft, RotateCcw, History, Shield, Eye } from 'lucide-react';
+import { Instagram, Phone, Calendar, Check, X, Lock, RotateCcw, History } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
 import { format } from 'date-fns';
-import { supabase, Booking, BlockedDate, BlockedTimeSlot, DailySchedule } from '@/lib/supabase';
+import { supabase, Booking, BlockedDate, BlockedTimeSlot, DailySchedule, Service } from '@/lib/supabase';
 import { isPhoneVerified, createVerifiedSession, clearAllSessions, getAllVerifiedPhones } from '@/lib/session';
+import { fetchWeeklyHours, FALLBACK_WEEKLY_HOURS, WeeklyHours } from '@/lib/businessHours';
 
 type Step = 'services' | 'calendar' | 'contact' | 'verification' | 'success';
+
+type TemporaryBookingData = {
+  customer_name: string;
+  customer_phone: string;
+  service_id: string;
+  service_title: string;
+  service_name?: string;
+  service_duration: number;
+  service_price: string | number;
+  date: string;
+  start_time: string;
+  end_time: string;
+  cancellation_token: string;
+  status: string;
+  is_verified: boolean;
+  verification_code: string;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isValidPhoneNumber(phone: string): boolean {
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('972')) digits = '0' + digits.slice(3);
+  return /^05\d{8}$/.test(digits);
+}
 
 function OTPInput({ value, onChange, error }: { value: string, onChange: (val: string) => void, error?: string }) {
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
@@ -66,12 +93,14 @@ export default function Home() {
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [bookings, setBookings] = useState<Booking[]>([]);
-  const [loadingBookings, setLoadingBookings] = useState(false);
+  // Bumped after a slot collision so the day's availability is re-fetched.
+  const [slotsRefreshKey, setSlotsRefreshKey] = useState(0);
+  const [, setLoadingBookings] = useState(false);
   const [savingBooking, setSavingBooking] = useState(false);
-  const [bookingError, setBookingError] = useState('');
+  const [, setBookingError] = useState('');
   
   const [verificationCode, setVerificationCode] = useState<string>('');
-  const [temporaryBookingData, setTemporaryBookingData] = useState<any | null>(null); 
+  const [temporaryBookingData, setTemporaryBookingData] = useState<TemporaryBookingData | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verificationError, setVerificationError] = useState<string>('');
   const [resendingOtp, setResendingOtp] = useState(false);
@@ -87,17 +116,15 @@ export default function Home() {
   const [appointmentsVerificationError, setAppointmentsVerificationError] = useState<string>('');
   const [appointmentsNeedsVerification, setAppointmentsNeedsVerification] = useState(false);
   const [appointmentsLoading, setAppointmentsLoading] = useState(false);
-  const [appointmentsBookingId, setAppointmentsBookingId] = useState<string | null>(null); 
   const [appointmentsError, setAppointmentsError] = useState<string>(''); 
-  const [appointmentsCustomerName, setAppointmentsCustomerName] = useState<string>(''); 
-  
-  const [showAccessibilityModal, setShowAccessibilityModal] = useState(false);
-  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [, setShowAccessibilityModal] = useState(false);
+  const [, setShowPrivacyModal] = useState(false);
 
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
   const [blockedTimeSlots, setBlockedTimeSlots] = useState<BlockedTimeSlot[]>([]);
   const [dailySchedule, setDailySchedule] = useState<DailySchedule | null>(null);
-  const [services, setServices] = useState<any[]>([]);
+  const [weeklyHours, setWeeklyHours] = useState<WeeklyHours>(FALLBACK_WEEKLY_HOURS);
+  const [services, setServices] = useState<Service[]>([]);
   
   const [dbMaxCalendarDate, setDbMaxCalendarDate] = useState<string | null>(null);
 
@@ -136,11 +163,6 @@ export default function Home() {
     };
   }, [services, selectedService]);
 
-  const isValidPhoneNumber = (phone: string): boolean => {
-    let digits = phone.replace(/\D/g, '');
-    if (digits.startsWith('972')) digits = '0' + digits.slice(3);
-    return /^05\d{8}$/.test(digits);
-  };
   const isFormValid = customerName.trim().length > 0 && isValidPhoneNumber(customerPhone);
 
   const isBookingPast = (bookingDate: string, startTime: string) => {
@@ -167,20 +189,12 @@ export default function Home() {
     };
   }, [myAppointments]);
 
-  const sendPendingNotificationToManager = async (booking: any) => {
-    const [year, month, day] = booking.date.split('-').map(Number);
-    const formattedDate = `${day}/${month}`;
-    const formattedTime = booking.start_time.slice(0, 5);
-    const managerMessage = `אדר, ממתינה בקשת תור חדשה לאישור שלך!\nלקוחה: ${booking.customer_name}\nטיפול: ${booking.service_title}\nזמן: ${formattedDate} בשעה ${formattedTime}\nטלפון: ${booking.customer_phone}\n\nהכנסי לאפליקציית הניהול לאשר או לדחות.`;
-    try {
-      await fetch('/api/sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: '0508917748', message: managerMessage, isDirectMessage: true })});
-    } catch (error) { console.error('Notification error:', error); }
-  };
-
   useEffect(() => { fetchData(); }, []);
   const fetchData = async () => {
     const { data: bd } = await supabase.from('blocked_dates').select('*');
     setBlockedDates(bd || []);
+
+    setWeeklyHours(await fetchWeeklyHours());
 
     const { data: ds } = await supabase.from('daily_schedules').select('*').eq('date', '2035-12-31').maybeSingle();
     if (ds && ds.start_time) {
@@ -189,21 +203,12 @@ export default function Home() {
   };
 
   useEffect(() => {
-    if (showMyAppointments) {
-      const verifiedPhones = getAllVerifiedPhones();
-      if (verifiedPhones.length > 0) {
-        setAppointmentsPhone(verifiedPhones[0]);
-        fetchMyAppointments(verifiedPhones[0], true);
-      }
-    }
-  }, [showMyAppointments]);
-
-  useEffect(() => {
     if (selectedDate) {
       const dateStr = format(selectedDate, 'yyyy-MM-dd');
       const fetchDayData = async () => {
         setLoadingBookings(true);
-        const { data: b } = await supabase.from('bookings').select('*').eq('date', dateStr).in('status', ['confirmed', 'pending']);
+        const busyRes = await fetch(`/api/availability?date=${dateStr}`, { cache: 'no-store' });
+        const b = busyRes.ok ? ((await busyRes.json()).busy as Booking[]) : [];
         const { data: bt } = await supabase.from('blocked_time_slots').select('*').eq('date', dateStr);
         const { data: ds = null } = await supabase.from('daily_schedules').select('*').eq('date', dateStr).maybeSingle();
         setBookings(b || []); setBlockedTimeSlots(bt || []); setDailySchedule(ds);
@@ -211,7 +216,7 @@ export default function Home() {
       };
       fetchDayData();
     }
-  }, [selectedDate]);
+  }, [selectedDate, slotsRefreshKey]);
 
   const parseDateString = (dateStr: string): Date => {
     const [year, month, day] = dateStr.split('-').map(Number);
@@ -233,16 +238,17 @@ export default function Home() {
     }
 
     const blockedDateObjects = blockedDates.map(bd => parseDateString(bd.date));
-    return [{ before: today }, { after: maxDate }, { dayOfWeek: [6] }, ...blockedDateObjects];
-  }, [blockedDates, dbMaxCalendarDate]);
+    const closedWeekdays = Object.entries(weeklyHours).filter(([, h]) => !h.active).map(([day]) => Number(day));
+    return [{ before: today }, { after: maxDate }, { dayOfWeek: closedWeekdays }, ...blockedDateObjects];
+  }, [blockedDates, dbMaxCalendarDate, weeklyHours]);
 
   const availableSlots = useMemo(() => {
     if (!selectedServiceData || !selectedDate) return [];
     const timeToMinutes = (time: string) => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
     const formatTime = (minutes: number) => { const h = Math.floor(minutes / 60); const m = minutes % 60; return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`; };
-    const dayOfWeek = selectedDate.getDay();
-    let workingStartMinutes = 9 * 60;
-    let workingEndMinutes = dayOfWeek === 5 ? 12 * 60 : 16 * 60;
+    const weekday = weeklyHours[selectedDate.getDay()];
+    let workingStartMinutes = weekday.active ? timeToMinutes(weekday.start) : 0;
+    let workingEndMinutes = weekday.active ? timeToMinutes(weekday.end) : 0;
     if (dailySchedule) { workingStartMinutes = timeToMinutes(dailySchedule.start_time); workingEndMinutes = timeToMinutes(dailySchedule.end_time); }
     const dateBlockedSlots = blockedTimeSlots.map(bt => ({ start: timeToMinutes(bt.start_time), end: timeToMinutes(bt.end_time) }));
     const duration = selectedServiceData.durationMinutes;
@@ -261,59 +267,64 @@ export default function Home() {
       return slots.filter(s => timeToMinutes(s.start) > nowMins);
     }
     return slots;
-  }, [selectedServiceData, selectedDate, bookings, blockedTimeSlots, dailySchedule]);
+  }, [selectedServiceData, selectedDate, bookings, blockedTimeSlots, dailySchedule, weeklyHours]);
 
-  const isBookingCollisionError = (rpcErr: any, res: any): boolean => {
-    const msg = `${rpcErr?.message || ''} ${rpcErr?.details || ''} ${rpcErr?.hint || ''} ${typeof res === 'string' ? res : JSON.stringify(res ?? '')}`.toLowerCase();
-    if (res && typeof res === 'object' && (res.success === false || res.error || res.status === 'error')) {
-      const errText = `${res.error || res.message || res.code || ''}`.toLowerCase();
-      if (/collision|overlap|conflict|taken|תפוס|תפוסה|slot/.test(errText) || res.success === false) return true;
-    }
-    return /collision|overlap|conflict|taken|already booked|slot|תפוס|תפוסה|23p01|exclusion/.test(msg);
+  const slotCollision = () => Object.assign(new Error('SLOT_COLLISION'), { code: 'SLOT_COLLISION' });
+  const notVerified = () => Object.assign(new Error('NOT_VERIFIED'), { code: 'NOT_VERIFIED' });
+
+  // Live check (via the server) that a slot is still free, without exposing other customers' details.
+  const isSlotStillFree = async (date: string, start: string, end: string) => {
+    const res = await fetch(`/api/availability?date=${date}`, { cache: 'no-store' });
+    if (!res.ok) return true;
+    const { busy = [] } = await res.json().catch(() => ({}));
+    const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+    return !(busy as { start_time: string; end_time: string }[]).some(
+      (b) => toMin(start) < toMin(b.end_time) && toMin(end) > toMin(b.start_time)
+    );
   };
 
-  const createBookingViaRpc = async (bookingData: {
-    customer_name: string;
-    customer_phone: string;
-    service_id: string;
-    service_title?: string;
-    service_name?: string;
-    service_price?: string | number;
-    service_duration?: number;
-    date: string;
-    start_time: string;
-    end_time: string;
-    status?: string;
-    cancellation_token?: string;
-    is_verified?: boolean;
-  }) => {
-    const { data: res, error: rpcErr } = await supabase.rpc('create_booking_safe', {
-      p_customer_name: (bookingData.customer_name || '').trim(),
-      p_customer_phone: bookingData.customer_phone,
-      p_service_id: bookingData.service_id,
-      p_service_name: bookingData.service_title || bookingData.service_name || '',
-      p_service_price: String(bookingData.service_price || ''),
-      p_service_duration: String(bookingData.service_duration || 0),
-      p_date: bookingData.date,
-      p_start_time: bookingData.start_time,
-      p_end_time: bookingData.end_time,
-      p_status: 'pending',
-      p_cancellation_token: bookingData.cancellation_token || crypto.randomUUID(),
-      p_is_verified: true,
+  // The server creates the booking for the phone verified in the session cookie and notifies the manager.
+  const createBookingOnServer = async (data: { customer_name: string; service_id: string; date: string; start_time: string }) => {
+    const res = await fetch('/api/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
     });
-
-    if (rpcErr || isBookingCollisionError(rpcErr, res)) {
-      const collision = isBookingCollisionError(rpcErr, res);
-      const err = collision
-        ? Object.assign(new Error('SLOT_COLLISION'), { code: 'SLOT_COLLISION' })
-        : (rpcErr || new Error('BOOKING_RPC_FAILED'));
-      throw err;
-    }
-
-    if (res && typeof res === 'object' && res.booking) return res.booking;
-    if (res && typeof res === 'object' && res.id) return res;
-    return { ...bookingData, service_title: bookingData.service_title, id: typeof res === 'string' ? res : undefined };
+    if (res.status === 401) throw notVerified();
+    if (res.status === 409 || res.status === 400) throw slotCollision();
+    if (!res.ok) throw new Error('BOOKING_FAILED');
+    return (await res.json()).booking;
   };
+
+  const requestOtp = async (phone: string, purpose: 'booking' | 'appointments') => {
+    const res = await fetch('/api/otp/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, purpose }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { ok: res.ok && json.success === true, noBookings: json.reason === 'NO_BOOKINGS', status: res.status };
+  };
+
+  const verifyOtp = async (phone: string, code: string) => {
+    const res = await fetch('/api/otp/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, code }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { verified: json.verified === true, error: String(json.error || '') };
+  };
+
+  const otpErrorMessage = (error: string) =>
+    error === 'EXPIRED' ? 'הקוד פג תוקף. בקשי קוד חדש'
+      : error === 'TOO_MANY_ATTEMPTS' ? 'יותר מדי ניסיונות. בקשי קוד חדש'
+        : 'קוד אימות שגוי';
+
+  const otpSendFailedMessage = (status: number) =>
+    status === 429
+      ? 'נשלחו יותר מדי קודים. נסי שוב בעוד כמה דקות.'
+      : 'שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.';
 
   const handleWhatsAppBooking = async (e?: React.MouseEvent | React.FormEvent) => {
     if (e) {
@@ -349,119 +360,74 @@ export default function Home() {
 
     setSavingBooking(true);
     try {
-      const hasActiveSession = isPhoneVerified(cleanPhone);
-
       const targetDate = selectedDate instanceof Date ? selectedDate : new Date(selectedDate || Date.now());
       const dateStr = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}-${String(targetDate.getDate()).padStart(2, '0')}`;
 
       const duration = Number(selectedServiceData?.durationMinutes) || 60;
       const slot = availableSlots.find((s) => s.key === selectedTime);
       const startTimeStr = (slot?.start || selectedTime || '').slice(0, 5);
-      if (!/^\d{2}:\d{2}$/.test(startTimeStr)) {
-        setBookingError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-        alert('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-        return;
+      if (!slot || !/^\d{2}:\d{2}$/.test(startTimeStr)) {
+        throw slotCollision();
       }
 
       const [sh, sm] = startTimeStr.split(':').map(Number);
       const endTotal = (sh || 0) * 60 + (sm || 0) + duration;
-      const endTimeStr = slot?.end
+      const endTimeStr = slot.end
         || `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
 
-      if (!slot) {
-        setBookingError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-        alert('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-        return;
+      // Re-check live availability so the customer doesn't verify a slot someone else just took.
+      if (!(await isSlotStillFree(dateStr, startTimeStr, endTimeStr))) {
+        throw slotCollision();
       }
 
-      const cancellationToken = uuidv4();
+      const bookingRequest = { customer_name: nameTrimmed, service_id: String(selectedServiceData.id), date: dateStr, start_time: startTimeStr };
 
-      if (hasActiveSession) {
-        const newBooking = {
-          service_id: selectedServiceData.id,
-          service_title: selectedServiceData.title,
-          service_price: selectedServiceData.price,
-          service_duration: duration,
-          date: dateStr,
-          start_time: startTimeStr,
-          end_time: endTimeStr,
-          customer_name: nameTrimmed,
-          customer_phone: cleanPhone,
-          cancellation_token: cancellationToken,
-          status: 'pending',
-          is_verified: true,
-          verification_code: '',
-        };
-
-        const data = await createBookingViaRpc({
-          customer_name: newBooking.customer_name,
-          customer_phone: newBooking.customer_phone,
-          service_id: newBooking.service_id,
-          service_title: newBooking.service_title,
-          service_price: newBooking.service_price,
-          service_duration: newBooking.service_duration,
-          date: newBooking.date,
-          start_time: newBooking.start_time,
-          end_time: newBooking.end_time,
-          status: 'pending',
-          cancellation_token: newBooking.cancellation_token,
-          is_verified: true,
-        });
-        if (data) {
-          try {
-            await sendPendingNotificationToManager({
-              ...newBooking,
-              ...data,
-              service_title: data.service_title || newBooking.service_title,
-            });
-          } catch (notifyErr) {
-            console.warn('Manager notification error:', notifyErr);
-          }
+      // Returning customer with a valid server session: book directly.
+      if (isPhoneVerified(cleanPhone)) {
+        try {
+          await createBookingOnServer(bookingRequest);
           setStep('success');
+          return;
+        } catch (err: unknown) {
+          if (!(isRecord(err) && err.code === 'NOT_VERIFIED')) throw err;
+          clearAllSessions();
         }
+      }
+
+      const sent = await requestOtp(cleanPhone, 'booking');
+      if (!sent.ok) {
+        alert(otpSendFailedMessage(sent.status));
         return;
       }
 
-      const vCode = Math.floor(1000 + Math.random() * 9000).toString();
       setTemporaryBookingData({
         customer_name: nameTrimmed,
         customer_phone: cleanPhone,
-        service_id: selectedServiceData.id,
+        service_id: String(selectedServiceData.id),
         service_title: selectedServiceData.title,
         service_duration: duration,
         service_price: selectedServiceData.price,
         date: dateStr,
         start_time: startTimeStr,
         end_time: endTimeStr,
-        cancellation_token: cancellationToken,
+        cancellation_token: '',
         status: 'pending',
         is_verified: false,
-        verification_code: vCode,
+        verification_code: '',
       });
-
-      try {
-        await fetch('/api/sms', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            phone: cleanPhone,
-            code: vCode,
-            customerName: nameTrimmed,
-          }),
-        });
-      } catch (smsErr) {
-        console.warn('SMS dispatch error:', smsErr);
-      }
-
       setVerificationCode('');
       setVerificationError('');
       setBookingError('');
       setOtpResendFeedback('');
       setOtpResendCooldown(30);
       setStep('verification');
-    } catch (err: any) {
-      console.error('handleWhatsAppBooking fatal error:', err);
-      if (err?.code === 'SLOT_COLLISION' || err?.message === 'SLOT_COLLISION') {
+    } catch (err: unknown) {
+      console.error('handleWhatsAppBooking error:', err);
+      const errorDetails = isRecord(err) ? err : {};
+      if (errorDetails.code === 'SLOT_COLLISION') {
+        setSlotsRefreshKey((k) => k + 1);
+        setSelectedTime(null);
+        setStep('calendar');
         setBookingError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
         alert('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
       } else {
@@ -479,118 +445,34 @@ export default function Home() {
     setVerificationError('');
 
     try {
-      if (verificationCode !== temporaryBookingData.verification_code) {
-        setVerificationError('קוד אימות שגוי');
+      const result = await verifyOtp(temporaryBookingData.customer_phone, verificationCode);
+      if (!result.verified) {
+        setVerificationError(otpErrorMessage(result.error));
         setVerificationCode('');
         return;
       }
+      createVerifiedSession(temporaryBookingData.customer_phone);
 
-      const bookingPayload = {
-        customer_name: (temporaryBookingData.customer_name || '').trim(),
-        customer_phone: temporaryBookingData.customer_phone,
-        service_id: String(temporaryBookingData.service_id || 'default'),
-        service_name: temporaryBookingData.service_title || temporaryBookingData.service_name || 'טיפול',
-        service_price: String(temporaryBookingData.service_price || '0'),
-        service_duration: String(temporaryBookingData.service_duration || '60'),
+      await createBookingOnServer({
+        customer_name: temporaryBookingData.customer_name,
+        service_id: temporaryBookingData.service_id,
         date: temporaryBookingData.date,
         start_time: temporaryBookingData.start_time,
-        end_time: temporaryBookingData.end_time,
-        status: 'pending',
-        is_verified: true,
-        cancellation_token: temporaryBookingData.cancellation_token || crypto.randomUUID(),
-      };
-
-      let data: any = null;
-
-      try {
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc('create_booking_safe', {
-          p_customer_name: bookingPayload.customer_name,
-          p_customer_phone: bookingPayload.customer_phone,
-          p_service_id: bookingPayload.service_id,
-          p_service_name: bookingPayload.service_name,
-          p_service_price: bookingPayload.service_price,
-          p_service_duration: bookingPayload.service_duration,
-          p_date: bookingPayload.date,
-          p_start_time: bookingPayload.start_time,
-          p_end_time: bookingPayload.end_time,
-          p_status: 'pending',
-          p_cancellation_token: bookingPayload.cancellation_token,
-          p_is_verified: true,
-        });
-
-        if (rpcRes && typeof rpcRes === 'object' && (rpcRes.error === 'SLOT_OCCUPIED' || rpcRes.code === 'SLOT_OCCUPIED')) {
-          setVerificationError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-          return;
-        }
-
-        if (!rpcErr && rpcRes) {
-          if (typeof rpcRes === 'object' && rpcRes.booking) data = rpcRes.booking;
-          else if (typeof rpcRes === 'object' && rpcRes.id) data = rpcRes;
-          else if (typeof rpcRes === 'object' && rpcRes.success === false) {
-            const errText = `${rpcRes.error || rpcRes.message || ''}`.toLowerCase();
-            if (/slot|occupied|collision|overlap|תפוס|תפוסה/.test(errText)) {
-              setVerificationError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-              return;
-            }
-          } else {
-            data = { ...bookingPayload, service_title: bookingPayload.service_name };
-          }
-        }
-      } catch (rpcCatch) {
-        console.warn('RPC attempt failed, falling back to direct insert:', rpcCatch);
-      }
-
-      if (!data) {
-        const { data: insertData, error: insertErr } = await supabase
-          .from('bookings')
-          .insert([{
-            customer_name: bookingPayload.customer_name,
-            customer_phone: bookingPayload.customer_phone,
-            service_id: bookingPayload.service_id,
-            service_title: bookingPayload.service_name,
-            service_duration: Number(bookingPayload.service_duration) || 60,
-            date: bookingPayload.date,
-            start_time: bookingPayload.start_time,
-            end_time: bookingPayload.end_time,
-            status: 'pending',
-            is_verified: true,
-            cancellation_token: bookingPayload.cancellation_token,
-          }])
-          .select()
-          .single();
-
-        if (insertErr) {
-          const insertMsg = `${insertErr.message || ''} ${insertErr.details || ''} ${insertErr.code || ''}`.toLowerCase();
-          if (/slot|occupied|collision|overlap|exclusion|23p01|תפוס|תפוסה/.test(insertMsg)) {
-            setVerificationError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
-            return;
-          }
-          console.error('Booking insert error:', insertErr);
-          setVerificationError('שגיאה בשמירת התור, אנא נסי שנית');
-          return;
-        }
-        data = insertData;
-      }
-
-      createVerifiedSession(bookingPayload.customer_phone);
-
-      try {
-        await sendPendingNotificationToManager({
-          ...bookingPayload,
-          ...data,
-          service_title: data?.service_title || bookingPayload.service_name,
-        });
-      } catch (smsErr) {
-        console.error('Manager notification failed (non-blocking):', smsErr);
-      }
+      });
 
       setTemporaryBookingData(null);
       setStep('success');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('handleVerification error:', err);
-      const errMsg = `${err?.message || ''} ${err?.code || ''}`.toLowerCase();
-      if (/slot|occupied|collision|תפוס|תפוסה|SLOT_COLLISION/i.test(errMsg) || err?.code === 'SLOT_COLLISION') {
-        setVerificationError('השעה שנבחרה כבר אינה זמינה, אנא בחרי שעה אחרת.');
+      const errorDetails = isRecord(err) ? err : {};
+      if (errorDetails.code === 'SLOT_COLLISION') {
+        // The phone is already verified, so send her straight back to pick another time.
+        setSlotsRefreshKey((k) => k + 1);
+        setTemporaryBookingData(null);
+        setSelectedTime(null);
+        setStep('calendar');
+        setVerificationError('');
+        alert('השעה שנבחרה נתפסה הרגע על ידי לקוחה אחרת. אנא בחרי שעה אחרת.');
       } else {
         setVerificationError('שגיאה בשמירת התור, אנא נסי שנית');
       }
@@ -599,7 +481,7 @@ export default function Home() {
     }
   };
 
-  const fetchMyAppointments = async (phone: string, skipVerification = false) => {
+  const fetchMyAppointments = useCallback(async (phone: string, skipVerification = false) => {
     const phoneDigits = phone.replace(/\D/g, '');
     if (!isValidPhoneNumber(phoneDigits)) {
       setAppointmentsError('נא להזין מספר טלפון נייד תקין בן 10 ספרות (המתחיל ב-05)');
@@ -609,67 +491,66 @@ export default function Home() {
     setAppointmentsLoading(true);
     setAppointmentsError('');
 
-    const { data: existing } = await supabase.from('bookings')
-      .select('*')
-      .eq('customer_phone', phoneDigits)
-      .neq('service_id', 'verification')
-      .in('status', ['confirmed', 'pending']);
-
-    if (!existing || existing.length === 0) {
-      setAppointmentsError('לא נמצאו תורים רשומים עבור מספר טלפון זה.');
-      clearAllSessions(); 
-      setAppointmentsVerified(false);
-      setAppointmentsLoading(false);
-      return; 
+    // With a valid server session, load the bookings directly.
+    if (skipVerification || isPhoneVerified(phoneDigits)) {
+      const res = await fetch('/api/my-bookings', { cache: 'no-store' });
+      if (res.ok) {
+        const { phone: sessionPhone, bookings: list = [] } = await res.json();
+        if (sessionPhone === phoneDigits) {
+          if (list.length === 0) {
+            setAppointmentsError('לא נמצאו תורים רשומים עבור מספר טלפון זה.');
+            setAppointmentsVerified(false);
+          } else {
+            setMyAppointments(list);
+            setAppointmentsVerified(true);
+          }
+          setAppointmentsLoading(false);
+          return;
+        }
+      }
+      clearAllSessions();
     }
 
-    if (!skipVerification && !isPhoneVerified(phoneDigits)) {
-      const code = Math.floor(1000 + Math.random() * 9000).toString();
-      await supabase.from('bookings').update({ verification_code: code }).eq('id', existing[0].id);
-      setAppointmentsBookingId(existing[0].id);
-      setAppointmentsCustomerName(existing[0].customer_name || 'לקוחה');
-
-      const smsRes = await fetch('/api/sms', { 
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ phone: phoneDigits, code, customerName: existing[0].customer_name || 'לקוחה' })
-      });
-      const smsData = await smsRes.json().catch(() => ({}));
-      if (!smsRes.ok || !smsData.success) {
-        alert('שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.');
-        setAppointmentsLoading(false);
-        return;
-      }
-
-      setAppointmentsNeedsVerification(true);
-      setOtpResendFeedback('');
-      setOtpResendCooldown(30);
+    const sent = await requestOtp(phoneDigits, 'appointments');
+    if (sent.noBookings) {
+      setAppointmentsError('לא נמצאו תורים רשומים עבור מספר טלפון זה.');
+      setAppointmentsVerified(false);
       setAppointmentsLoading(false);
       return;
     }
-    
-    setMyAppointments(existing || []);
-    setAppointmentsVerified(true);
+    if (!sent.ok) {
+      alert(otpSendFailedMessage(sent.status));
+      setAppointmentsLoading(false);
+      return;
+    }
+
+    setAppointmentsNeedsVerification(true);
+    setOtpResendFeedback('');
+    setOtpResendCooldown(30);
     setAppointmentsLoading(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!showMyAppointments) return;
+    const verifiedPhones = getAllVerifiedPhones();
+    if (verifiedPhones.length > 0) {
+      setAppointmentsPhone(verifiedPhones[0]);
+      void fetchMyAppointments(verifiedPhones[0], true);
+    }
+  }, [showMyAppointments, fetchMyAppointments]);
 
   const handleAppointmentsVerification = async () => {
     const phoneDigits = appointmentsPhone.replace(/\D/g, '');
-    if (!appointmentsBookingId) return;
+    if (appointmentsVerificationCode.length !== 4) return;
 
-    const res = await fetch('/api/verify', { 
-      method: 'POST', 
-      headers: { 'Content-Type': 'application/json' }, 
-      body: JSON.stringify({ phone: phoneDigits, code: appointmentsVerificationCode, bookingId: appointmentsBookingId })
-    });
-    const result = await res.json();
+    const result = await verifyOtp(phoneDigits, appointmentsVerificationCode);
     if (result.verified) {
       createVerifiedSession(phoneDigits);
-      await fetchMyAppointments(phoneDigits, true);
-      setAppointmentsVerified(true);
+      setAppointmentsVerificationError('');
       setAppointmentsNeedsVerification(false);
+      await fetchMyAppointments(phoneDigits, true);
     } else {
-      setAppointmentsVerificationError('קוד שגוי');
+      setAppointmentsVerificationError(otpErrorMessage(result.error));
     }
   };
 
@@ -679,55 +560,31 @@ export default function Home() {
     setOtpResendFeedback('');
     setVerificationError('');
     try {
-      const vCode = Math.floor(1000 + Math.random() * 9000).toString();
-      const smsRes = await fetch('/api/sms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: temporaryBookingData.customer_phone,
-          code: vCode,
-          customerName: temporaryBookingData.customer_name,
-        }),
-      });
-      const smsData = await smsRes.json().catch(() => ({}));
-      if (!smsRes.ok || !smsData.success) {
-        alert('שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.');
+      const sent = await requestOtp(temporaryBookingData.customer_phone, 'booking');
+      if (!sent.ok) {
+        alert(otpSendFailedMessage(sent.status));
         return;
       }
-      setTemporaryBookingData({ ...temporaryBookingData, verification_code: vCode });
       setVerificationCode('');
       setOtpResendFeedback('קוד חדש נשלח אלייך!');
       setOtpResendCooldown(30);
     } catch (err) {
       console.error(err);
-      alert('שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.');
+      alert(otpSendFailedMessage(0));
     } finally {
       setResendingOtp(false);
     }
   };
 
   const handleResendAppointmentsOtp = async () => {
-    if (!appointmentsBookingId || resendingOtp || otpResendCooldown > 0) return;
+    if (resendingOtp || otpResendCooldown > 0) return;
     setResendingOtp(true);
     setOtpResendFeedback('');
     setAppointmentsVerificationError('');
     try {
-      const phoneDigits = appointmentsPhone.replace(/\D/g, '');
-      const code = Math.floor(1000 + Math.random() * 9000).toString();
-      await supabase.from('bookings').update({ verification_code: code }).eq('id', appointmentsBookingId);
-
-      const smsRes = await fetch('/api/sms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: phoneDigits,
-          code,
-          customerName: appointmentsCustomerName || 'לקוחה',
-        }),
-      });
-      const smsData = await smsRes.json().catch(() => ({}));
-      if (!smsRes.ok || !smsData.success) {
-        alert('שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.');
+      const sent = await requestOtp(appointmentsPhone.replace(/\D/g, ''), 'appointments');
+      if (!sent.ok) {
+        alert(otpSendFailedMessage(sent.status));
         return;
       }
       setAppointmentsVerificationCode('');
@@ -735,7 +592,7 @@ export default function Home() {
       setOtpResendCooldown(30);
     } catch (err) {
       console.error(err);
-      alert('שגיאה בשליחת קוד האימות ב-SMS. אנא ודאי שמספר הטלפון תקין ונסי שנית.');
+      alert(otpSendFailedMessage(0));
     } finally {
       setResendingOtp(false);
     }
@@ -751,21 +608,25 @@ export default function Home() {
     }
 
     if (!confirm('לבטל את התור?')) return;
-    const { error = null } = await supabase.from('bookings').update({ status: 'cancelled' }).eq('id', id);
-    if (!error) {
-      const [y, m, d] = appToCancel.date.split('-').map(Number);
-      const formattedDate = `${d}.${m}`;
-      const managerCancelMessage = `אדר, לקוחה ביטלה תור:\nשם: ${appToCancel.customer_name}\nזמן: ${formattedDate} בשעה ${appToCancel.start_time}\nטיפול: ${appToCancel.service_title}`;
-      try {
-        await fetch('/api/sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: '0508917748', message: managerCancelMessage, isDirectMessage: true })});
-      } catch (err) { console.error('Manager cancellation notify error:', err); }
+    const res = await fetch('/api/my-bookings/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    if (res.ok) {
       setMyAppointments(prev => prev.filter(a => a.id !== id));
+    } else if (res.status === 401) {
+      clearAllSessions();
+      setAppointmentsVerified(false);
+      alert('פג תוקף האימות. אנא אמתי את מספר הטלפון שוב.');
+    } else {
+      alert('שגיאה בביטול התור. אנא נסי שנית.');
     }
   };
 
   const formatDateString = (dateStr: string): string => { 
     if(!dateStr) return '';
-    const [y, m, d] = dateStr.split('-').map(Number);
+    const [, m, d] = dateStr.split('-').map(Number);
     return `${d}.${m}`;
   };
 
@@ -982,7 +843,7 @@ export default function Home() {
                     )
                   )}
                   
-                  <button onClick={() => { clearAllSessions(); setAppointmentsVerified(false); }} className="w-full text-[9px] text-slate-300 tracking-[0.3em] uppercase mt-10 font-bold hover:text-slate-500 transition-colors flex items-center justify-center gap-2"><RotateCcw size={10} /> Log out / Change Number</button>
+                  <button onClick={() => { clearAllSessions(); void fetch('/api/session', { method: 'DELETE' }); setAppointmentsVerified(false); }} className="w-full text-[9px] text-slate-300 tracking-[0.3em] uppercase mt-10 font-bold hover:text-slate-500 transition-colors flex items-center justify-center gap-2"><RotateCcw size={10} /> Log out / Change Number</button>
                 </div>
               )}
             </div>

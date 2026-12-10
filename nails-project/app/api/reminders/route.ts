@@ -1,44 +1,16 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { NextRequest, NextResponse } from 'next/server';
+import { getSupabaseAdmin } from '@/lib/server/supabaseAdmin';
+import { isCronRequest } from '@/lib/server/auth';
+import { sendSms } from '@/lib/server/sms';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabase = createClient(supabaseUrl, supabaseKey);
-
-// פונקציית עזר לשליחה בטוחה של SMS עם הגבלת זמן
-async function sendSafeSMS(origin: string, phone: string, message: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-  try {
-    const smsResponse = await fetch(`${origin}/api/sms`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        phone,
-        message,
-        isDirectMessage: true,
-      }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!smsResponse.ok) {
-      console.error(`SMS endpoint returned status ${smsResponse.status} for ${phone}`);
-      return false;
-    }
-
-    return true;
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    console.error(`Failed to send SMS to ${phone}:`, err.message || err);
-    return false;
+// Triggered daily by the external scheduler, which must send the CRON_SECRET.
+export async function GET(request: NextRequest) {
+  if (!isCronRequest(request)) {
+    return NextResponse.json({ success: false, error: 'UNAUTHORIZED' }, { status: 401 });
   }
-}
 
-export async function GET(request: Request) {
   try {
+    const supabase = getSupabaseAdmin();
     // 1. חישוב התאריך של מחר לפי שעון ישראל
     const options = { timeZone: 'Asia/Jerusalem', hour12: false };
     const ilDateStr = new Date().toLocaleString('en-US', options);
@@ -75,7 +47,6 @@ export async function GET(request: Request) {
 
     let sentCount = 0;
     const processedReminders = [];
-    const origin = new URL(request.url).origin;
 
     // 3. מעבר על כל התורים של מחר ושליחת התזכורת
     for (const booking of tomorrowBookings) {
@@ -90,7 +61,7 @@ export async function GET(request: Request) {
       // הודעה קצרה וממוקדת (מתחת ל-70 תווים = SMS בודד)
       const reminderMessage = `היי ${firstName}, תזכורת לתור שלך מחר ב-${formattedTime} אצל אדר קוסמטיקס 💕`;
 
-      const isSuccess = await sendSafeSMS(origin, booking.customer_phone, reminderMessage);
+      const isSuccess = await sendSms(booking.customer_phone, reminderMessage);
 
       if (isSuccess) {
         // סימון התור ב-DB למניעת שליחה חוזרת
@@ -111,10 +82,10 @@ export async function GET(request: Request) {
       remindersSent: sentCount,
       details: processedReminders,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Reminder cron error:', err);
     return NextResponse.json(
-      { success: false, error: err.message || 'Internal cron error' },
+      { success: false, error: err instanceof Error ? err.message : 'Internal cron error' },
       { status: 200 }
     );
   }

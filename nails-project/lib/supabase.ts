@@ -72,7 +72,18 @@ export interface ActivityLog {
   created_at: string;
   type: string;
   description: string;
-  metadata?: any;
+  metadata?: unknown;
+}
+
+export interface Service {
+  id: string;
+  title: string;
+  name?: string;
+  price: string | number;
+  duration: string | number;
+  duration_minutes: number;
+  durationMinutes?: number;
+  created_at?: string;
 }
 
 // Shared function to log activities to activity_log table

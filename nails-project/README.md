@@ -34,3 +34,27 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Environment variables
+
+Set these variables in `.env.local` for local development and in the deployment platform's environment settings for production:
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `SMS_KEY`
+- `SMS_USER`
+- `SMS_PASS`
+- `SMS_SENDER`
+- `SUPABASE_SERVICE_ROLE_KEY` – server-only key (Supabase → Settings → API → `service_role`). Used by the API routes; never expose it in client code.
+- `CRON_SECRET` – random secret the external scheduler must send to `/api/reminders`, either as `Authorization: Bearer <secret>` or as `?secret=<secret>`.
+- `SESSION_SECRET` (optional) – signs the customer session cookie; defaults to the service role key.
+
+Do not commit `.env.local` or share SMS provider credentials or server keys. SMS delivery requires all four `SMS_*` variables to be configured.
+
+## Database setup
+
+Run these once in the Supabase SQL Editor:
+
+- `bookings_no_overlap.sql` – database constraint that prevents two active bookings from overlapping.
+- `security_hardening.sql` – part 1 (verification codes table) before deploying the server-side booking flow; part 2 (locks the bookings table) only after it is live.
+- `business_hours_sync.sql` – syncs the weekly `business_hours` table with the current hours. Run it **before** deploying the version that reads weekly hours from the database; afterwards the manager edits them in the admin under "זמינות" → "שעות פעילות קבועות".

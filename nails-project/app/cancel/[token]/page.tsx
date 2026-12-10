@@ -2,79 +2,68 @@
 
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { supabase, Booking } from '@/lib/supabase';
+import type { Booking } from '@/lib/supabase';
+
+type CancelBooking = Pick<Booking, 'service_title' | 'date' | 'start_time' | 'end_time' | 'customer_name' | 'status'>;
 
 export default function CancelBookingPage() {
   const params = useParams();
   const router = useRouter();
   const token = params.token as string;
   
-  const [booking, setBooking] = useState<Booking | null>(null);
+  const [booking, setBooking] = useState<CancelBooking | null>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState(false);
 
   useEffect(() => {
-    fetchBookingByToken();
-  }, [token]);
-
-  const fetchBookingByToken = async () => {
-    if (!token) {
-      setError('לא נמצא קישור ביטול תקין');
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const { data, error: fetchError } = await supabase
-        .from('bookings')
-        .select('*')
-        .eq('cancellation_token', token)
-        .single();
-
-      if (fetchError) {
-        console.error('Error fetching booking:', fetchError);
-        setError('לא נמצא תור עם הקישור הזה');
+    const fetchBookingByToken = async () => {
+      if (!token) {
+        setError('לא נמצא קישור ביטול תקין');
         setLoading(false);
         return;
       }
 
-      if (!data) {
-        setError('לא נמצא תור עם הקישור הזה');
-        setLoading(false);
-        return;
-      }
+      try {
+        const res = await fetch(`/api/cancel/${encodeURIComponent(token)}`, { cache: 'no-store' });
+        const json = await res.json().catch(() => ({}));
+        const data: CancelBooking | null = res.ok ? json.booking : null;
 
-      // Check if already cancelled
-      if (data.status === 'cancelled') {
-        setCancelled(true);
+        if (!data) {
+          setError('לא נמצא תור עם הקישור הזה');
+          setLoading(false);
+          return;
+        }
+
+        if (data.status === 'cancelled') {
+          setCancelled(true);
+          setBooking(data);
+          setLoading(false);
+          return;
+        }
+
         setBooking(data);
         setLoading(false);
-        return;
+      } catch (err: unknown) {
+        console.error('Error:', err);
+        setError('אירעה שגיאה בטעינת התור');
+        setLoading(false);
       }
+    };
 
-      setBooking(data);
-      setLoading(false);
-    } catch (err: any) {
-      console.error('Error:', err);
-      setError('אירעה שגיאה בטעינת התור');
-      setLoading(false);
-    }
-  };
+    void fetchBookingByToken();
+  }, [token]);
 
   const handleCancel = async () => {
     if (!booking || !token) return;
 
     setCancelling(true);
     try {
-      const { error: updateError } = await supabase
-        .from('bookings')
-        .update({ status: 'cancelled' })
-        .eq('cancellation_token', token);
+      const res = await fetch(`/api/cancel/${encodeURIComponent(token)}`, { method: 'POST' });
 
-      if (updateError) {
-        console.error('Error cancelling booking:', updateError);
+      if (!res.ok) {
+        console.error('Error cancelling booking:', res.status);
         setError('אירעה שגיאה בביטול התור. נא לנסות שוב.');
         setCancelling(false);
         return;
@@ -82,7 +71,7 @@ export default function CancelBookingPage() {
 
       setCancelled(true);
       setCancelling(false);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error:', err);
       setError('אירעה שגיאה בביטול התור');
       setCancelling(false);
