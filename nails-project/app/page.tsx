@@ -439,6 +439,7 @@ function BookingApp() {
       }
 
       const sent = await requestOtp(phone, 'booking');
+      if (sent.status === 409) throw codedError('SLOT_COLLISION');
       if (!sent.ok) {
         toast(otpSendFailedMessage(sent.status), 'error');
         return;

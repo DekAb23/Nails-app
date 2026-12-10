@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/server/supabaseAdmin';
+import { getKnownPhones } from '@/lib/server/auth';
+import { FULL_DAY_BUSY, isAnyPhoneBlocked } from '@/lib/server/customerFlags';
 
 // Public: returns only the busy time ranges of a day, never customer details.
 export async function GET(request: NextRequest) {
@@ -8,7 +10,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'INVALID_DATE' }, { status: 400 });
   }
   try {
-    const { data, error } = await getSupabaseAdmin()
+    const db = getSupabaseAdmin();
+    // Blocked customers silently see a fully booked day.
+    if (await isAnyPhoneBlocked(db, getKnownPhones(request))) {
+      return NextResponse.json({ busy: FULL_DAY_BUSY }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    const { data, error } = await db
       .from('bookings')
       .select('start_time, end_time, service_id')
       .eq('date', date)

@@ -3,6 +3,7 @@ import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin'
 import { clientIp, getCustomerPhone, rateLimit } from '@/lib/server/auth';
 import { findPastTreatment, PublicReview, REVIEW_MAX_LENGTH, shortName } from '@/lib/server/reviews';
 import { sendPushToManager } from '@/lib/server/push';
+import { isAnyPhoneBlocked } from '@/lib/server/customerFlags';
 
 const LIST_LIMIT = 30;
 
@@ -42,11 +43,12 @@ export async function GET(request: NextRequest) {
     let me: { eligible: boolean; review: { rating: number; comment: string } | null } | null = null;
     const phone = getCustomerPhone(request);
     if (phone) {
-      const [past, { data: mine }] = await Promise.all([
+      const [past, { data: mine }, blocked] = await Promise.all([
         findPastTreatment(db, phone),
         db.from('reviews').select('rating, comment').eq('customer_phone', phone).maybeSingle(),
+        isAnyPhoneBlocked(db, [phone]),
       ]);
-      me = { eligible: !!past, review: mine ? { rating: mine.rating, comment: mine.comment || '' } : null };
+      me = { eligible: !!past && !blocked, review: mine ? { rating: mine.rating, comment: mine.comment || '' } : null };
     }
 
     return NextResponse.json(
@@ -82,7 +84,7 @@ export async function POST(request: NextRequest) {
   try {
     const db = getSupabaseAdmin();
     const past = await findPastTreatment(db, phone);
-    if (!past) {
+    if (!past || (await isAnyPhoneBlocked(db, [phone]))) {
       return NextResponse.json({ error: 'NOT_ELIGIBLE' }, { status: 403 });
     }
 

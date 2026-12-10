@@ -73,6 +73,20 @@ type BlockedTimeSlot = {
   end_time: string;
 };
 
+type CustomerFlag = {
+  phone: string;
+  name?: string | null;
+  hidden_at?: string | null;
+  blocked_at?: string | null;
+};
+
+/** Normalizes stored phone formats to 05XXXXXXXX so flags match bookings. */
+const normalizeIlPhone = (phone: string) => {
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('972')) digits = '0' + digits.slice(3);
+  return digits;
+};
+
 type ReviewRow = {
   id: number;
   customer_name: string;
@@ -364,12 +378,13 @@ function EmptyState({ icon: Icon, title, description }: { icon: LucideIcon; titl
 }
 
 /** Status badge. Emerald = confirmed, amber = pending, slate = closed/break. */
-function Badge({ tone, children }: { tone: 'emerald' | 'amber' | 'slate' | 'gold'; children: React.ReactNode }) {
+function Badge({ tone, children }: { tone: 'emerald' | 'amber' | 'slate' | 'gold' | 'red'; children: React.ReactNode }) {
   const tones = {
     emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-600/15',
     amber: 'bg-amber-50 text-amber-700 ring-amber-600/20',
     slate: 'bg-stone-100 text-stone-500 ring-stone-600/10',
     gold: 'bg-[#C29B76]/12 text-[#8B6747] ring-[#C29B76]/25',
+    red: 'bg-red-50 text-red-700 ring-red-600/15',
   } as const;
 
   return (
@@ -737,7 +752,12 @@ export default function AdminPage() {
   const [isQuickCalendarOpen, setIsQuickCalendarOpen] = useState(false);
   const [expandedCustomer, setExpandedCustomer] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [customerFilter, setCustomerFilter] = useState<'all' | 'loyal' | 'new' | 'upcoming' | 'dormant'>('all');
+  const [customerFilter, setCustomerFilter] = useState<'all' | 'loyal' | 'new' | 'upcoming' | 'dormant' | 'blocked'>('all');
+  const [customerFlags, setCustomerFlags] = useState<Record<string, CustomerFlag>>({});
+  const [customerAction, setCustomerAction] = useState<'hide' | 'block' | null>(null);
+  const [savingFlag, setSavingFlag] = useState(false);
+  const [isBlockNumberOpen, setIsBlockNumberOpen] = useState(false);
+  const [blockNumberDraft, setBlockNumberDraft] = useState({ phone: '', name: '' });
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
@@ -913,6 +933,8 @@ export default function AdminPage() {
     history: Booking[];
     isLoyal: boolean;
     isDormant: boolean;
+    isBlocked: boolean;
+    isHidden: boolean;
   };
 
   const customerDirectory = useMemo(() => {
@@ -927,6 +949,7 @@ export default function AdminPage() {
     today.setHours(0, 0, 0, 0);
     const profiles: CustomerProfile[] = [];
     groups.forEach((list, phone) => {
+      const flag = customerFlags[normalizeIlPhone(phone)];
       const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time));
       const upcoming = sorted.filter(b => b.date >= todayStr);
       const history = sorted.filter(b => b.date < todayStr).reverse();
@@ -951,23 +974,38 @@ export default function AdminPage() {
         history,
         isLoyal: sorted.length > 1,
         isDormant: upcoming.length === 0 && daysSinceLastVisit !== null && daysSinceLastVisit >= 45,
+        isBlocked: !!flag?.blocked_at,
+        // A removed customer comes back to the list if she books again after removal.
+        isHidden: !!flag?.hidden_at && !sorted.some(b => (b.created_at || '') > flag.hidden_at!),
       });
     });
     return profiles;
-  }, [bookings, todayStr]);
+  }, [bookings, todayStr, customerFlags]);
+
+  // Everything except the blocked list ignores removed and blocked customers.
+  const visibleCustomers = useMemo(() => customerDirectory.filter(c => !c.isHidden && !c.isBlocked), [customerDirectory]);
+
+  const blockedCustomers = useMemo(() => {
+    const byPhone = new Map(customerDirectory.map(c => [normalizeIlPhone(c.phone), c]));
+    return Object.values(customerFlags)
+      .filter(f => f.blocked_at)
+      .map(f => ({ phone: f.phone, name: byPhone.get(f.phone)?.name || f.name || 'ללא שם', blockedAt: f.blocked_at!, profile: byPhone.get(f.phone) ?? null }))
+      .sort((a, b) => b.blockedAt.localeCompare(a.blockedAt));
+  }, [customerFlags, customerDirectory]);
 
   const customerCounts = useMemo(() => ({
-    all: customerDirectory.length,
-    loyal: customerDirectory.filter(c => c.isLoyal).length,
-    new: customerDirectory.filter(c => !c.isLoyal).length,
-    upcoming: customerDirectory.filter(c => c.upcoming.length > 0).length,
-    dormant: customerDirectory.filter(c => c.isDormant).length,
-  }), [customerDirectory]);
+    all: visibleCustomers.length,
+    loyal: visibleCustomers.filter(c => c.isLoyal).length,
+    new: visibleCustomers.filter(c => !c.isLoyal).length,
+    upcoming: visibleCustomers.filter(c => c.upcoming.length > 0).length,
+    dormant: visibleCustomers.filter(c => c.isDormant).length,
+    blocked: blockedCustomers.length,
+  }), [visibleCustomers, blockedCustomers]);
 
   const filteredCustomers = useMemo(() => {
     const clean = searchTerm.toLowerCase().trim();
     const digits = clean.replace(/\D/g, '');
-    return customerDirectory
+    return visibleCustomers
       .filter(c => {
         if (customerFilter === 'loyal' && !c.isLoyal) return false;
         if (customerFilter === 'new' && c.isLoyal) return false;
@@ -983,12 +1021,57 @@ export default function AdminPage() {
         if (customerFilter === 'dormant') return (b.daysSinceLastVisit ?? 0) - (a.daysSinceLastVisit ?? 0);
         return b.totalBookings - a.totalBookings || a.name.localeCompare(b.name, 'he');
       });
-  }, [customerDirectory, customerFilter, searchTerm]);
+  }, [visibleCustomers, customerFilter, searchTerm]);
 
   const selectedCustomer = useMemo(
     () => customerDirectory.find(c => c.phone === expandedCustomer) ?? null,
     [customerDirectory, expandedCustomer]
   );
+
+  const loadCustomerFlags = useCallback(async () => {
+    const { data, error } = await supabase.from('customer_flags').select('phone, name, hidden_at, blocked_at');
+    if (error) return;
+    setCustomerFlags(Object.fromEntries((data || []).map((f: CustomerFlag) => [f.phone, f])));
+  }, []);
+
+  /** Saves a customer flag; returns false (with a toast) when it failed. */
+  const saveCustomerFlag = async (rawPhone: string, name: string, patch: Partial<CustomerFlag>) => {
+    const phone = normalizeIlPhone(rawPhone);
+    if (!/^05\d{8}$/.test(phone)) {
+      showToast('מספר הטלפון לא תקין (10 ספרות, מתחיל ב-05).', 'error');
+      return false;
+    }
+    setSavingFlag(true);
+    const { error } = await supabase
+      .from('customer_flags')
+      .upsert({ phone, name: name || null, ...patch, updated_at: new Date().toISOString() }, { onConflict: 'phone' });
+    setSavingFlag(false);
+    if (error) {
+      showToast(error.code === 'PGRST205' ? 'צריך קודם להריץ את customer_flags_setup.sql ב-Supabase.' : 'השמירה לא הצליחה, נסי שוב.', 'error');
+      return false;
+    }
+    setCustomerFlags(prev => ({ ...prev, [phone]: { ...prev[phone], phone, name, ...patch } }));
+    return true;
+  };
+
+  const removeCustomer = async (c: CustomerProfile) => {
+    if (await saveCustomerFlag(c.phone, c.name, { hidden_at: new Date().toISOString() })) {
+      await logActivity('customer_removed', `${c.name} הוסרה מרשימת הלקוחות`);
+      setExpandedCustomer(null);
+      setCustomerAction(null);
+      showToast(`${c.name} הוסרה מהרשימה`);
+    }
+  };
+
+  const setCustomerBlocked = async (phone: string, name: string, blocked: boolean) => {
+    if (await saveCustomerFlag(phone, name, { blocked_at: blocked ? new Date().toISOString() : null })) {
+      await logActivity(blocked ? 'customer_blocked' : 'customer_unblocked', `${name || phone} ${blocked ? 'נחסמה' : 'שוחררה מחסימה'}`);
+      setCustomerAction(null);
+      showToast(blocked ? `${name || 'הלקוחה'} נחסמה` : `החסימה של ${name || 'הלקוחה'} בוטלה`);
+      return true;
+    }
+    return false;
+  };
 
   const pendingApprovals = useMemo(() => {
     return bookings.filter(b => b.status === 'pending').sort((a,b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time));
@@ -1557,12 +1640,13 @@ export default function AdminPage() {
   useEffect(() => {
     if (!session) return;
     syncPushSubscription().then(setPushOn).catch(() => setPushOn(false));
+    void loadCustomerFlags();
     const tab = new URLSearchParams(window.location.search).get('tab');
     if (tab === 'approvals' || tab === 'daily' || tab === 'calendar') {
       setActiveTab(tab);
       window.history.replaceState(null, '', '/admin');
     }
-  }, [session]);
+  }, [session, loadCustomerFlags]);
 
   // Guard against double taps that would send duplicate SMS messages.
   const runApprove = async (booking: Booking) => {
@@ -2990,6 +3074,7 @@ export default function AdminPage() {
                   { id: 'upcoming', label: 'עם תור קרוב', count: customerCounts.upcoming },
                   { id: 'dormant', label: 'לא הגיעו מזמן', count: customerCounts.dormant },
                   { id: 'new', label: 'ביקור אחד', count: customerCounts.new },
+                  { id: 'blocked', label: 'חסומות', count: customerCounts.blocked },
                 ] as const).map(f => {
                   const active = customerFilter === f.id;
                   return (
@@ -3017,7 +3102,47 @@ export default function AdminPage() {
               </p>
             )}
 
-            {filteredCustomers.length === 0 ? (
+            {customerFilter === 'blocked' ? (
+              <section className="space-y-2">
+                <div className="rounded-2xl bg-stone-50 px-4 py-3 text-[13.5px] leading-relaxed text-stone-600 ring-1 ring-inset ring-stone-900/[0.06]">
+                  לקוחה חסומה רואה את היומן כאילו הכל תפוס — בלי שום הודעה על חסימה. תורים קיימים שלה לא מתבטלים אוטומטית.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setBlockNumberDraft({ phone: '', name: '' }); setIsBlockNumberOpen(true); }}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-white text-[15px] font-semibold text-stone-800 ring-1 ring-inset ring-stone-900/10 active:bg-stone-50"
+                >
+                  <Plus size={18} /> חסימת מספר טלפון
+                </button>
+                {blockedCustomers.length === 0 ? (
+                  <div className={CARD}>
+                    <EmptyState icon={Lock} title="אין לקוחות חסומות" description="אפשר לחסום מכרטיס הלקוחה, או לפי מספר טלפון." />
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {blockedCustomers.map(b => (
+                      <li key={b.phone} className={`flex items-center gap-3 p-3 ${CARD}`}>
+                        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600">
+                          <Lock size={18} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[16px] font-bold text-stone-900">{b.name}</span>
+                          <span dir="ltr" className="block text-right text-[13px] tabular-nums text-stone-500">{b.phone}</span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={savingFlag}
+                          onClick={() => void setCustomerBlocked(b.phone, b.name, false)}
+                          className="h-10 shrink-0 rounded-xl px-3 text-[14px] font-semibold text-[#8B6747] ring-1 ring-inset ring-[#C29B76]/30 active:bg-[#C29B76]/10 disabled:opacity-50"
+                        >
+                          ביטול חסימה
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ) : filteredCustomers.length === 0 ? (
               <div className={CARD}>
                 <EmptyState
                   icon={Users}
@@ -3037,7 +3162,7 @@ export default function AdminPage() {
                     >
                       <button
                         type="button"
-                        onClick={() => setExpandedCustomer(customer.phone)}
+                        onClick={() => { setCustomerAction(null); setExpandedCustomer(customer.phone); }}
                         className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-2.5 py-2.5 text-right active:bg-stone-50"
                       >
                         <span
@@ -3972,7 +4097,118 @@ export default function AdminPage() {
                 </ol>
               )}
             </section>
+
+            {/* Manage: remove from list / block */}
+            <section className="mt-6 border-t border-stone-900/[0.06] pt-4 pb-1">
+              {customerAction === null ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerAction('hide')}
+                    className="flex h-12 items-center justify-center gap-2 rounded-2xl text-[14.5px] font-semibold text-stone-700 ring-1 ring-inset ring-stone-900/10 active:bg-stone-50"
+                  >
+                    <Trash2 size={17} /> הסרה מהרשימה
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerAction('block')}
+                    className="flex h-12 items-center justify-center gap-2 rounded-2xl text-[14.5px] font-semibold text-red-600 ring-1 ring-inset ring-red-600/15 active:bg-red-50"
+                  >
+                    <Lock size={17} /> חסימת לקוחה
+                  </button>
+                </div>
+              ) : (
+                <div className={`anim-fade-up rounded-2xl p-4 ring-1 ring-inset ${customerAction === 'block' ? 'bg-red-50/70 ring-red-600/15' : 'bg-stone-50 ring-stone-900/[0.06]'}`}>
+                  <p className="text-[15.5px] font-bold text-stone-900">
+                    {customerAction === 'block' ? `לחסום את ${selectedCustomer.name}?` : `להסיר את ${selectedCustomer.name} מהרשימה?`}
+                  </p>
+                  <p className="mt-1 text-[13.5px] leading-relaxed text-stone-600">
+                    {customerAction === 'block'
+                      ? 'היא תראה ביומן שאין תורים פנויים, בלי שום הודעה על חסימה. אפשר לבטל בכל רגע תחת ״חסומות״.'
+                      : 'ההיסטוריה נשמרת לצורך הכנסות ותובנות. אם תקבע תור חדש בעתיד — היא תחזור לרשימה.'}
+                  </p>
+                  {selectedCustomer.upcoming.length > 0 && (
+                    <p className="mt-2 flex items-start gap-1.5 text-[13.5px] font-medium text-amber-800">
+                      <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                      יש לה {selectedCustomer.upcoming.length === 1 ? 'תור קרוב' : `${selectedCustomer.upcoming.length} תורים קרובים`} — {customerAction === 'block' ? 'החסימה' : 'ההסרה'} לא מבטלת אותם.
+                    </p>
+                  )}
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={savingFlag}
+                      onClick={() => void (customerAction === 'block'
+                        ? setCustomerBlocked(selectedCustomer.phone, selectedCustomer.name, true).then(ok => ok && setExpandedCustomer(null))
+                        : removeCustomer(selectedCustomer))}
+                      className={`flex h-12 items-center justify-center gap-2 rounded-2xl text-[15px] font-semibold text-white disabled:opacity-60 ${customerAction === 'block' ? 'bg-red-600' : 'bg-stone-900'}`}
+                    >
+                      {savingFlag && <Loader2 size={17} className="animate-spin" />}
+                      {customerAction === 'block' ? 'כן, לחסום' : 'כן, להסיר'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerAction(null)}
+                      className="h-12 rounded-2xl bg-white text-[15px] font-semibold text-stone-700 ring-1 ring-inset ring-stone-900/10"
+                    >
+                      ביטול
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
           </div>
+        </div>
+      )}
+
+      {/* ---------------- Block a phone number ---------------- */}
+      {isBlockNumberOpen && (
+        <div className={SCRIM} onClick={() => !savingFlag && setIsBlockNumberOpen(false)} role="dialog" aria-modal="true" aria-label="חסימת מספר טלפון">
+          <form
+            className={`${SHEET} px-4 pt-3 text-right sm:max-w-md`}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (await setCustomerBlocked(blockNumberDraft.phone, blockNumberDraft.name.trim(), true)) setIsBlockNumberOpen(false);
+            }}
+          >
+            <SheetHandle />
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[20px] font-bold text-stone-900">חסימת מספר טלפון</h2>
+                <p className="mt-0.5 text-[13.5px] leading-relaxed text-stone-500">גם למספר שעוד לא קבע תור. היומן ייראה לה מלא.</p>
+              </div>
+              <button type="button" onClick={() => setIsBlockNumberOpen(false)} aria-label="סגירה" className={`${ACTION_CIRCLE} bg-stone-100 text-stone-600`}>
+                <X size={19} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <label className="block">
+                <span className={FIELD_LABEL}>מספר טלפון</span>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  required
+                  value={blockNumberDraft.phone}
+                  onChange={(e) => setBlockNumberDraft(d => ({ ...d, phone: e.target.value }))}
+                  placeholder="050-000-0000"
+                  className={`${FIELD} text-right`}
+                />
+              </label>
+              <label className="block">
+                <span className={FIELD_LABEL}>שם (לא חובה)</span>
+                <input
+                  value={blockNumberDraft.name}
+                  onChange={(e) => setBlockNumberDraft(d => ({ ...d, name: e.target.value }))}
+                  placeholder="כדי לזהות אותה ברשימה"
+                  className={FIELD}
+                />
+              </label>
+            </div>
+            <button type="submit" disabled={savingFlag || !blockNumberDraft.phone.trim()} className={`${BTN_DARK} mt-4 h-14 !bg-red-600 text-[16px]`}>
+              {savingFlag ? <Loader2 size={18} className="animate-spin" /> : <Lock size={18} />} חסימה
+            </button>
+          </form>
         </div>
       )}
 

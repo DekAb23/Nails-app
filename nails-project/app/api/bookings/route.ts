@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { getSupabaseAdmin, logServerActivity } from '@/lib/server/supabaseAdmin';
-import { getCustomerPhone } from '@/lib/server/auth';
+import { getCustomerPhone, setDeviceMarker } from '@/lib/server/auth';
+import { isAnyPhoneBlocked } from '@/lib/server/customerFlags';
 import { notifyManager } from '@/lib/server/push';
 import { isSlotFree, keepBookingIfFirst } from '@/lib/bookingGuard';
 import { FALLBACK_WEEKLY_HOURS } from '@/lib/businessHours';
@@ -37,7 +38,13 @@ export async function POST(request: NextRequest) {
 
     const db = getSupabaseAdmin();
 
-    // Never trust the browser for the service or its duration.
+    // A blocked customer sees the time as taken; the device is marked so the calendar looks full.
+    if (await isAnyPhoneBlocked(db, [phone])) {
+      const response = conflict();
+      setDeviceMarker(response, phone);
+      await logServerActivity('blocked_attempt', `ניסיון קביעת תור ממספר חסום (${phone})`);
+      return response;
+    }
     const { data: service } = await db.from('services').select('id, title, duration_minutes').eq('id', serviceId).maybeSingle();
     if (!service) return invalid('UNKNOWN_SERVICE');
     const duration = Number(service.duration_minutes) || 60;

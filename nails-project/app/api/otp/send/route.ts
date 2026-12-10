@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomInt } from 'crypto';
 import { getSupabaseAdmin } from '@/lib/server/supabaseAdmin';
 import { sendSms } from '@/lib/server/sms';
-import { clientIp, hashCode, normalizePhone, rateLimit } from '@/lib/server/auth';
+import { clientIp, hashCode, normalizePhone, rateLimit, setDeviceMarker } from '@/lib/server/auth';
 import { findPastTreatment } from '@/lib/server/reviews';
+import { isAnyPhoneBlocked } from '@/lib/server/customerFlags';
+import { logServerActivity } from '@/lib/server/supabaseAdmin';
 
 const CODE_TTL_MINUTES = 10;
 const RESEND_COOLDOWN_SECONDS = 25;
@@ -40,6 +42,17 @@ export async function POST(request: NextRequest) {
     // Reviews are open only to customers who already had a treatment.
     if (purpose === 'review' && !(await findPastTreatment(db, phone))) {
       return NextResponse.json({ success: false, reason: 'NOT_ELIGIBLE' });
+    }
+
+    // Blocked customer: never reveal it. Booking looks like the time was just taken, reviews look ineligible,
+    // and this device is marked so every day shows as fully booked from now on.
+    if (purpose !== 'appointments' && (await isAnyPhoneBlocked(db, [phone]))) {
+      const response = purpose === 'review'
+        ? NextResponse.json({ success: false, reason: 'NOT_ELIGIBLE' })
+        : NextResponse.json({ error: 'SLOT_COLLISION' }, { status: 409 });
+      setDeviceMarker(response, phone);
+      await logServerActivity('blocked_attempt', `ניסיון ${purpose === 'review' ? 'כתיבת ביקורת' : 'קביעת תור'} ממספר חסום (${phone})`);
+      return response;
     }
 
     const { data: existing } = await db.from('otp_codes').select('*').eq('phone', phone).maybeSingle();

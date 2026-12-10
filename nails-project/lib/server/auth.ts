@@ -77,6 +77,42 @@ export function getCustomerPhone(request: NextRequest): string | null {
   return normalizePhone(phone);
 }
 
+/* ---------------- Device marker for blocked customers ---------------- */
+
+// Neutral name on purpose: the customer must not learn she is blocked.
+const DEVICE_COOKIE = 'adar_pref';
+
+/** Remembers on this device a phone the manager blocked, so availability looks fully booked. */
+export function setDeviceMarker(response: NextResponse, phone: string) {
+  response.cookies.set(DEVICE_COOKIE, `${phone}.${sign(`device:${phone}`)}`, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 365,
+  });
+}
+
+/** Phones known for this browser: the verified session and the signed device marker. */
+export function getKnownPhones(request: NextRequest): string[] {
+  const phones = new Set<string>();
+  const session = getCustomerPhone(request);
+  if (session) phones.add(session);
+  const raw = request.cookies.get(DEVICE_COOKIE)?.value;
+  if (raw) {
+    const [phone, signature] = raw.split('.');
+    try {
+      if (phone && signature && safeEqual(signature, sign(`device:${phone}`))) {
+        const normalized = normalizePhone(phone);
+        if (normalized) phones.add(normalized);
+      }
+    } catch {
+      // Ignore malformed markers.
+    }
+  }
+  return [...phones];
+}
+
 /* ---------------- Scheduled jobs ---------------- */
 
 /** Accepts the cron secret as `Authorization: Bearer <secret>` or `?secret=<secret>`. */
